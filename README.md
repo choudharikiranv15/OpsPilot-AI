@@ -5,12 +5,12 @@
 [![CI](https://github.com/choudharikiranv15/OpsPilot-AI/actions/workflows/ci.yml/badge.svg)](https://github.com/choudharikiranv15/OpsPilot-AI/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**OpsPilot explains why your build or app is failing, using evidence from your own logs. By default your code and logs never leave your machine.**
+**OpsPilot explains why your build or app is failing, using evidence from your own logs. It works with the model provider you choose: OpenAI, Anthropic, Gemini, Groq, OpenRouter and other hosted APIs, or a local Ollama model.**
 
 You point it at a failure (build output, a stack trace, or log files), and OpsPilot:
 
 1. **Extracts facts deterministically** (no AI): error lines, grouped compiler errors with counts and locations, stack frames in your code, environment variables your code uses but your `.env` doesn't define, and optionally recent commits. Each fact gets an ID (`F1`, `F2`, ...).
-2. **Asks a local LLM** (via [Ollama](https://ollama.com)) for up to three root-cause hypotheses. Each one **must cite the facts it relies on**. Citations are checked, and a hypothesis that cites nothing is marked as a guess.
+2. **Asks your chosen LLM** for up to three root-cause hypotheses. Each one **must cite the facts it relies on**. Citations are checked, and a hypothesis that cites nothing is marked as a guess.
 3. **Optionally proposes dry-run patches** for files the evidence points to. The model describes the change; OpsPilot matches it against your real file, builds the diff itself, and checks it with `git apply --check`. **OpsPilot never modifies your files.**
 
 > **Status: alpha.** See [CHANGELOG.md](CHANGELOG.md).
@@ -29,22 +29,36 @@ Until version 0.2.0 is published on PyPI, install the current version from GitHu
 pipx install git+https://github.com/choudharikiranv15/OpsPilot-AI.git
 ```
 
-## Set up a local model
+## Connect a model
 
-1. Install Ollama from <https://ollama.com/download> and make sure it is running.
-2. Pull the default model, `llama3` (8B, about 4.7 GB):
+Run the setup once:
 
-   ```bash
-   ollama pull llama3
-   ```
+```bash
+opspilot setup
+```
 
-3. Check the setup:
+It asks which provider you want, takes your API key (hidden input), lets you pick a model from the provider's current list, sends one tiny test request, and saves the result to `~/.config/opspilot/config.env`. After that, every command uses that provider automatically. Run `opspilot doctor` at any time to check the connection.
 
-   ```bash
-   opspilot doctor
-   ```
+| Provider | `--provider` | API key variable | Get a key |
+|---|---|---|---|
+| OpenAI | `openai` | `OPENAI_API_KEY` | <https://platform.openai.com/api-keys> |
+| Anthropic (Claude) | `anthropic` | `ANTHROPIC_API_KEY` | <https://console.anthropic.com/settings/keys> |
+| Google Gemini | `gemini` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | <https://aistudio.google.com/apikey> |
+| Groq | `groq` | `GROQ_API_KEY` | <https://console.groq.com/keys> |
+| OpenRouter (many models, one key) | `openrouter` | `OPENROUTER_API_KEY` | <https://openrouter.ai/keys> |
+| DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` | <https://platform.deepseek.com/api_keys> |
+| Mistral | `mistral` | `MISTRAL_API_KEY` | <https://console.mistral.ai/api-keys> |
+| xAI (Grok) | `xai` | `XAI_API_KEY` | <https://console.x.ai> |
+| Together AI | `together` | `TOGETHER_API_KEY` | <https://api.together.ai/settings/api-keys> |
+| Fireworks AI | `fireworks` | `FIREWORKS_API_KEY` | <https://fireworks.ai/account/api-keys> |
+| Any OpenAI-compatible API (company gateway, LiteLLM, vLLM, LM Studio...) | `custom` | `OPSPILOT_CUSTOM_API_KEY` (optional) plus `OPSPILOT_CUSTOM_BASE_URL` | your provider |
+| Ollama (local, private) | `ollama` | none | <https://ollama.com/download> |
 
-OpsPilot never downloads models for you. If the configured model is missing, it tells you the `ollama pull` command. You can use another model with `--model` or `OPSPILOT_OLLAMA_MODEL`. Small models (3B and below) are faster but often vague or wrong: on our 12-case evaluation, `llama3.2` (3B) picked the right root-cause category 9/12 times and `llama3` (8B) 11/12 times. `opspilot doctor` warns you when a small model is configured.
+If you already export one of these key variables, `opspilot setup` finds it and you only need to press Enter. For scripts and CI, skip the questions: `opspilot setup --provider groq --yes` (the key comes from the environment and the recommended model is used). You can also skip setup and pass `--provider` (and optionally `--model`) on each command.
+
+When no model is set, OpsPilot picks a current chat model from the provider's live model list, so you are not stuck on a retired model ID.
+
+**Running locally instead.** Install [Ollama](https://ollama.com/download), run `ollama pull llama3` (8B, about 4.7 GB), then `opspilot setup --provider ollama`. Nothing then leaves your machine. Small local models (3B and below) are much weaker: on our 12-case evaluation, `llama3.2` (3B) picked the right root-cause category 9/12 times and `llama3` (8B) 11/12 times. `opspilot doctor` warns about small models.
 
 ## Use it
 
@@ -135,11 +149,13 @@ Exit codes for `analyze`: `0` success, `1` error (bad log source, LLM failure, .
 
 ## Privacy
 
+OpsPilot sends data only to the provider you chose (with `opspilot setup`, `OPSPILOT_PROVIDER` or `--provider`), and prints the provider and model before the first request.
+
 | Setting | Where your data can go |
 |---|---|
-| Default | Only Ollama on `localhost`. If Ollama is unavailable, OpsPilot stops; it does **not** fall back to the cloud. |
-| `--provider gemini` / `anthropic` / `openrouter` | Only that provider. Naming it is your opt-in. |
-| `--allow-cloud` | Ollama first, then cloud providers that have an API key. |
+| A provider chosen in setup or with `--provider` | Only that provider. |
+| Nothing chosen | Only a local Ollama. OpsPilot never switches to a cloud provider on its own, even when API keys are set; it tells you which keys it found instead. |
+| `--allow-cloud` | Local Ollama first, then any cloud provider that has a key. |
 | `--no-llm` | Nowhere. |
 
 - **Secrets:** `.env` files are read for variable **names only**; values never reach output, reports or prompts. Docker files are reported by name only. Before anything is sent to a model, likely secrets (API keys, tokens, passwords in `key=value` pairs or URLs, private keys, emails) are masked, and the output reports how many. Disable this with `--no-redact`.
@@ -147,7 +163,7 @@ Exit codes for `analyze`: `0` success, `1` error (bad log source, LLM failure, .
 - **What is stored:** `~/.opspilot_memory.json` keeps up to 100 entries (project path, time, top hypothesis and an error fingerprint) for "seen before" hints. Delete it to clear the history. Reports are written only where you ask (`-o`).
 - **Isolation:** OpsPilot never loads the analysed project's `.env` into its own process, so a repository you are debugging cannot change where OpsPilot sends data.
 
-Redaction is a safety net, not a guarantee, which is why cloud use is always opt-in.
+Redaction is a safety net, not a guarantee, which is why a cloud provider is only used after you choose it. The provider's own data-retention policy applies to what you send it.
 
 ## Configuration
 
@@ -155,36 +171,37 @@ Settings come from command-line flags, environment variables, or `~/.config/opsp
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OPSPILOT_PROVIDER` | `auto` | `auto` (local Ollama only), `ollama`, `gemini`, `openrouter`, `anthropic` |
-| `OPSPILOT_MODEL` | | Model override for the provider tried first |
-| `OPSPILOT_ALLOW_CLOUD` | `false` | In `auto` mode, fall back to cloud providers with API keys |
+| `OPSPILOT_PROVIDER` | `auto` | A `--provider` name from [Connect a model](#connect-a-model), or `auto` (local Ollama only). Set by `opspilot setup`. |
+| `OPSPILOT_MODEL` | chosen automatically | Model for the selected provider. Set by `opspilot setup`. |
+| Provider API keys | | The variables listed in [Connect a model](#connect-a-model). Also accepted with an `OPSPILOT_` prefix, or in the config file. |
+| `OPSPILOT_CUSTOM_BASE_URL` | | Base URL for `--provider custom`, usually ending in `/v1` |
+| `OPSPILOT_ALLOW_CLOUD` | `false` | With `auto`, fall back from Ollama to cloud providers that have keys |
 | `OPSPILOT_OLLAMA_HOST` | `http://localhost:11434` | Ollama server URL |
 | `OPSPILOT_OLLAMA_MODEL` | `llama3` | Must already be pulled |
-| `GOOGLE_API_KEY` / `OPSPILOT_GEMINI_MODEL` | / `gemini-2.5-flash` | Gemini |
-| `ANTHROPIC_API_KEY` / `OPSPILOT_ANTHROPIC_MODEL` | / `claude-haiku-5-5` | Anthropic |
-| `OPENROUTER_API_KEY` / `OPSPILOT_OPENROUTER_MODEL` | / required | OpenRouter (any ID from <https://openrouter.ai/models>) |
 | `OPSPILOT_REQUEST_TIMEOUT` | `120` | Seconds per LLM request |
 | `OPSPILOT_DEADLINE` | `300` | Total seconds for all LLM requests in one run |
 | `OPSPILOT_MAX_RETRIES` | `2` | Retries for timeouts, rate limits and 5xx errors only |
 | `OPSPILOT_BUILD_TIMEOUT` | `300` | Time limit for `--build-cmd` |
 | `OPSPILOT_REDACT` | `true` | Mask likely secrets before sending text to a model |
 
-Cloud model IDs change over time. If a provider reports an unknown model, set the matching `OPSPILOT_*_MODEL` variable.
+Cloud model IDs change over time. If your saved model is retired, run `opspilot setup` again, or remove `OPSPILOT_MODEL` so OpsPilot picks a current one.
 
 ## Troubleshooting
 
 Start with `opspilot doctor`: it shows the configuration and why each provider is or isn't ready.
 
-- **"No permitted LLM provider is ready"**: start Ollama (the desktop app, or `ollama serve`) and pull the model it names. OpsPilot is local-only by default; use `--provider ...` or `--allow-cloud` for a cloud model. `--no-llm` always works.
+- **"No permitted LLM provider is ready"**: run `opspilot setup` to connect a provider. If an API key is already set, the message names the `--provider` to use. For a local model, start Ollama and pull the model it names. `--no-llm` always works.
+- **"... rejected the API key"**: the key is wrong, revoked, or belongs to another provider. Run `opspilot setup` again.
+- **"... is not offered"**: your saved model was retired or renamed. Run `opspilot setup` again.
 - **"No error output was found"**: give OpsPilot the failure directly (`--stdin`, `--error`, `--build-cmd`, `--log-source`). Discovery only reads `*.log` files.
-- **"Time budget ... exhausted"**: the model is slow on your hardware. Raise `OPSPILOT_DEADLINE`, or use a smaller model. The first request after starting Ollama includes model load time.
+- **"Time budget ... exhausted"**: the model is slow. Raise `OPSPILOT_DEADLINE`, or use a faster model or provider. With Ollama, the first request includes model load time.
 - **"Model returned invalid structured output"**: retry, or use a larger model.
 - **The diagnosis looks wrong**: check which facts it cites, run with `--verbose`, pass the actual failing output, or try a larger model.
 - **`--debug`** writes provider, timing and retry details to stderr (never prompt contents).
 
 ## Limitations
 
-- Diagnosis and patch quality depend on the model; local models make mistakes, so review every patch before applying it.
+- Diagnosis and patch quality depend on the model. Smaller and local models make more mistakes; review every patch before applying it.
 - Log parsing is heuristic and tuned for common formats (Python, Node/TypeScript, JVM, Go, Rust, mypy, nginx-style access logs).
 - Remote log sources (S3, Kubernetes, CloudWatch) are lightly tested against real services.
 

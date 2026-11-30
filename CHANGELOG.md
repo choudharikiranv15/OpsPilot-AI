@@ -8,10 +8,10 @@ A substantial rework based on an end-to-end audit. Focus: correctness, privacy, 
 
 ### Breaking changes
 
-- **Local-only by default.** OpsPilot no longer falls back from Ollama to cloud providers on its own. Use `--provider gemini|anthropic|openrouter` or `--allow-cloud`.
+- **No silent cloud fallback.** OpsPilot only sends data to a provider you chose (with `opspilot setup`, `OPSPILOT_PROVIDER` or `--provider`). With nothing chosen it uses a local Ollama only, unless `--allow-cloud` is given.
 - **Configuration moved.** OpsPilot no longer loads the analysed project's `.env` (or any `.env` found by searching upwards) into its own environment. Put API keys in your shell environment or in `~/.config/opspilot/config.env`. See `config.env.example`.
 - Default Ollama model is now `llama3` (8B), called through Ollama's HTTP API. Missing models are reported with the `ollama pull` command instead of being downloaded implicitly.
-- The HuggingFace provider was removed (its endpoint was retired). OpenRouter now requires `OPSPILOT_OPENROUTER_MODEL`.
+- The HuggingFace provider was removed (its endpoint was retired).
 - Output format changed: facts, hypotheses with citations, and dry-run patches. `--json` output has a new schema (`schema_version: "1"`).
 - Automatic log discovery reads only `*.log` files; root-level `*.txt`/`*.jsonl` files are no longer treated as logs.
 - `cw://` sources use `cw://GROUP::STREAM` (the old `cw://group/stream` still works when the group has no `/`).
@@ -26,11 +26,14 @@ A substantial rework based on an end-to-end audit. Focus: correctness, privacy, 
 - Deterministic, numbered facts (`F1`, `F2`, ...) from logs, build output, stack frames, undefined environment variables, and optional git history.
 - Diagnosis hypotheses must cite facts; citations are validated, and unsupported hypotheses are labelled as guesses.
 - Dry-run patches only for files the evidence points to. The model returns find/replace edits; OpsPilot matches them against the real file (tolerating indentation and copied line numbers), builds the unified diff itself, and checks it with `git apply --check`. In our tests this raised the share of patches that apply from 0/5 to 5/5 (3/5 actually fix the problem).
-- `opspilot doctor` shows configuration and provider readiness.
+- `opspilot setup` connects a model provider in one step: pick a provider, paste the key (hidden), pick a model from the provider's live list, and a test request confirms it works. Also non-interactive (`--provider X --yes`) for CI.
+- Hosted providers: OpenAI, Anthropic, Google Gemini, Groq, OpenRouter, DeepSeek, Mistral, xAI, Together AI, Fireworks AI, and any OpenAI-compatible endpoint (`--provider custom` with `OPSPILOT_CUSTOM_BASE_URL`), plus local Ollama. Standard key variables (`OPENAI_API_KEY`, `GROQ_API_KEY`, ...) are recognised.
+- When no model is set, a current chat model is chosen from the provider's model list instead of a hard-coded ID that may be retired.
+- Clear errors for an unknown provider, a missing key (with the URL to get one), a rejected key, and a model the provider does not offer. When keys are set but no provider is chosen, the message names the `--provider` to use.
+- `opspilot doctor` shows configuration and provider readiness, and checks the API key and model without spending tokens.
 - `opspilot run -- <command>` runs a build or test command with live output and, only if it fails, analyses that output; it exits with the command's exit code.
 - `--provider`, `--model`, `--allow-cloud`, `--no-llm`, `--no-fix`, `--no-redact`; `--log-source` is repeatable.
 - Redaction of likely secrets and emails before any text is sent to a model.
-- Anthropic provider support.
 - Patches that fail `git apply --check`, or that would leave a Python, JSON or TOML file unparseable, are hidden in terminal output unless `--verbose` is given (they remain in `--json` and reports).
 - `python -m opspilot`.
 - Documentation consolidated into one user guide (README: usage, privacy, configuration, troubleshooting), `SECURITY.md`, and `docs/DEVELOPMENT.md` for contributors.

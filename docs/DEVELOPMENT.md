@@ -28,7 +28,7 @@ inputs -> facts (deterministic) -> diagnosis (LLM, must cite facts) -> dry-run p
 
 | Module | Responsibility |
 |---|---|
-| `cli.py` | Typer commands (`analyze`, `doctor`, hidden deprecated `troubleshoot`). stdout carries only results; stderr carries progress and errors. |
+| `cli.py` | Typer commands (`analyze`, `run`, `setup`, `doctor`, hidden deprecated `troubleshoot`). stdout carries only results; stderr carries progress and errors. |
 | `pipeline.py` | `run_analysis()`: orchestrates one run and returns an `AnalysisResult` |
 | `models.py` | Pydantic result models; also the `--json` schema |
 | `evidence.py` | Numbered facts from build output, logs, stack frames, env vars and git |
@@ -36,7 +36,9 @@ inputs -> facts (deterministic) -> diagnosis (LLM, must cite facts) -> dry-run p
 | `tools/` | Build-error parsing and log pattern statistics |
 | `agents/planner.py` | One structured diagnosis call; validates citations |
 | `agents/fixer.py` | Patches only for files the evidence points to: the model returns find/replace edits, OpsPilot builds the diff and checks it with `git apply --check` |
-| `llm.py` | Providers, the local-first router (retries, deadline), structured output |
+| `providers.py` | Provider catalog (base URL, key variables, signup URL, model preferences) and automatic model choice. Adding an OpenAI-compatible provider is one entry here. |
+| `llm.py` | Provider clients (OpenAI-compatible, Gemini, Anthropic, Ollama), the router (retries, deadline), key and model checks |
+| `configure.py` | Safe updates to the user config file, used by `opspilot setup` |
 | `redact.py` | Masks likely secrets in every prompt |
 | `settings.py` | Settings from flags, `OPSPILOT_*` and `~/.config/opspilot/config.env` |
 | `memory.py` | Small, atomic, capped history for "seen before" hints |
