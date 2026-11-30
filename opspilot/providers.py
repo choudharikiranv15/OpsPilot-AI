@@ -28,7 +28,7 @@ class ProviderInfo:
     note: str = ""
 
 
-CATALOG: dict[str, ProviderInfo] = {
+_ENTRIES: dict[str, ProviderInfo] = {
     p.name: p
     for p in [
         ProviderInfo(
@@ -153,6 +153,24 @@ CATALOG: dict[str, ProviderInfo] = {
         ),
     ]
 }
+
+# Menu and fallback order: hosted providers first, local Ollama last.
+_ORDER = (
+    "openai",
+    "anthropic",
+    "gemini",
+    "groq",
+    "openrouter",
+    "deepseek",
+    "mistral",
+    "xai",
+    "together",
+    "fireworks",
+    "custom",
+    "ollama",
+)
+CATALOG: dict[str, ProviderInfo] = {name: _ENTRIES[name] for name in _ORDER}
+assert set(CATALOG) == set(_ENTRIES)
 
 PROVIDER_NAMES = tuple(CATALOG)
 CLOUD_PROVIDER_NAMES = tuple(n for n, p in CATALOG.items() if p.is_cloud)

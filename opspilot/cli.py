@@ -10,6 +10,7 @@ import contextlib
 import logging
 import shutil
 import sys
+import time
 from pathlib import Path
 
 import typer
@@ -23,6 +24,7 @@ if sys.platform == "win32":  # make Unicode output safe on legacy Windows consol
             _stream.reconfigure(encoding="utf-8", errors="replace")
 
 from opspilot import llm
+from opspilot.configure import update_config_file
 from opspilot.constants import CONFIDENCE_THRESHOLD, VERSION
 from opspilot.context.production_logs import LogSourceError
 from opspilot.exceptions import LLMError
@@ -42,6 +44,7 @@ from opspilot.proc import (
     split_command,
     tail_bytes,
 )
+from opspilot.providers import CATALOG, choose_model
 from opspilot.render import render_json, render_terminal, save_report
 from opspilot.settings import ConfigError, get_settings, user_config_file
 
@@ -495,6 +498,201 @@ def troubleshoot(
         allow_cloud=False,
         no_redact=False,
         no_fix=True,
+    )
+
+
+@app.command()
+def setup(
+    provider: str = typer.Option(
+        None, "--provider", help="Provider to use (skips the menu), e.g. openai."
+    ),
+    model: str = typer.Option(
+        None, "--model", help="Model to use (skips the question)."
+    ),
+    base_url: str = typer.Option(
+        None, "--base-url", help="API base URL for --provider custom (ending in /v1)."
+    ),
+    no_test: bool = typer.Option(
+        False, "--no-test", help="Do not send a test request to the provider."
+    ),
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        "-y",
+        help="Non-interactive: use keys from the environment and the recommended model.",
+    ),
+) -> None:
+    """
+    Connect OpsPilot to a model provider and save it as your default.
+
+    Works with OpenAI, Anthropic, Gemini, Groq, DeepSeek, Mistral, xAI,
+    Together, Fireworks, OpenRouter, any OpenAI-compatible endpoint, or a
+    local Ollama. Settings are saved to ~/.config/opspilot/config.env.
+
+    Examples:
+
+      opspilot setup
+
+      opspilot setup --provider groq
+
+      opspilot setup --provider openai --yes     # key from OPENAI_API_KEY
+    """
+    config_file = user_config_file()
+    base = _settings()
+
+    # 1. Provider
+    if provider is None:
+        if yes:
+            raise _fail("--provider is required with --yes.", 2)
+        names = list(CATALOG)
+        out.print("Which model provider do you want to use?")
+        for i, name in enumerate(names, 1):
+            info = CATALOG[name]
+            found = (
+                " [green](key found)[/green]"
+                if info.is_cloud and name != "custom" and base.api_key(name)
+                else ""
+            )
+            out.print(f"  {i:>2}) {escape(info.label)}{found}")
+        keyed = [
+            i
+            for i, n in enumerate(names, 1)
+            if CATALOG[n].is_cloud and n != "custom" and base.api_key(n)
+        ]
+        default = str(keyed[0]) if keyed else "1"
+        answer = typer.prompt("Number or name", default=default).strip().lower()
+        if answer.isdigit() and 1 <= int(answer) <= len(names):
+            provider = names[int(answer) - 1]
+        else:
+            provider = answer
+    provider = provider.strip().lower()
+    if provider not in CATALOG:
+        raise _fail(
+            f"Unknown provider '{provider}'. Choose one of: {', '.join(CATALOG)}", 2
+        )
+    info = CATALOG[provider]
+    updates: dict[str, str | None] = {"OPSPILOT_PROVIDER": provider}
+    pending_values: dict[str, str] = {}
+    if info.is_cloud:
+        out.print(
+            f"[yellow]Note:[/yellow] the error output and log lines you analyse will be "
+            f"sent to {escape(info.label)}. Likely secrets are masked first."
+        )
+
+    # 2. Endpoint and key
+    if provider == "custom":
+        base_url = base_url or base.custom_base_url
+        if not base_url and not yes:
+            base_url = typer.prompt("API base URL (OpenAI-compatible, ending in /v1)")
+        if not base_url:
+            raise _fail("--base-url is required for the custom provider.", 2)
+        updates["OPSPILOT_CUSTOM_BASE_URL"] = base_url.strip()
+        if not base.api_key(provider) and not yes:
+            key = typer.prompt(
+                "API key (leave empty if none)",
+                default="",
+                hide_input=True,
+                show_default=False,
+            ).strip()
+            if key:
+                updates[info.key_env[0]] = pending_values[info.key_env[0]] = key
+    elif info.is_cloud:
+        existing = base.api_key(provider)
+        use_existing = bool(existing) and (
+            yes
+            or typer.confirm(
+                "Use the API key that is already configured?", default=True
+            )
+        )
+        if not use_existing:
+            if yes:
+                raise _fail(
+                    f"{info.key_env[0]} is not set. Get a key at {info.key_url}.", 2
+                )
+            out.print(f"Get an API key at {info.key_url}")
+            key = typer.prompt(
+                f"Paste your {info.label} API key (input hidden)", hide_input=True
+            ).strip()
+            if not key:
+                raise _fail("No API key entered.", 2)
+            updates[info.key_env[0]] = pending_values[info.key_env[0]] = key
+
+    trial = base.model_copy(
+        update={
+            "provider": provider,
+            "model": model,
+            "custom_base_url": updates.get("OPSPILOT_CUSTOM_BASE_URL")
+            or base.custom_base_url,
+        }
+    )
+    trial._file_values = {**base._file_values, **pending_values}
+    session = llm.make_session()
+
+    # 3. Model
+    if not model:
+        try:
+            available = PROVIDERS[provider](trial, session).list_models()
+        except LLMError as e:
+            raise _fail(f"Could not connect to {info.label}: {e}") from e
+        recommended = (
+            (
+                base.ollama_model
+                if provider == "ollama" and _ollama_has(available, base.ollama_model)
+                else None
+            )
+            or choose_model(available, info.model_prefs)
+            or info.default_model
+            or (available[0] if available else None)
+        )
+        if yes:
+            model = recommended
+        else:
+            shown = [m for m in available if m != recommended][:11]
+            if recommended or shown:
+                out.print("Available models (recommended first):")
+                for name in ([recommended] if recommended else []) + shown:
+                    out.print(f"  - {escape(name)}")
+            model = typer.prompt("Model", default=recommended or "").strip()
+        if not model:
+            raise _fail("No model selected; pass --model.", 2)
+    updates["OPSPILOT_MODEL"] = model
+    trial = trial.model_copy(update={"model": model})
+    trial._file_values = {**base._file_values, **pending_values}
+
+    # 4. Test request
+    if not no_test:
+        router = LLMRouter(trial, session=session)
+        started = time.monotonic()
+        try:
+            router.complete(
+                "You are a connectivity check. Reply with JSON only.",
+                'Reply with exactly {"ok": true}',
+            )
+        except LLMError as e:
+            out.print(f"[red]Test request failed:[/red] {escape(str(e))}")
+            if yes or not typer.confirm("Save these settings anyway?", default=False):
+                raise typer.Exit(code=1) from e
+        else:
+            out.print(
+                f"[green]Test request succeeded[/green] "
+                f"({info.name}, {escape(model)}, {time.monotonic() - started:.1f}s)."
+            )
+
+    # 5. Save
+    try:
+        update_config_file(config_file, updates)
+    except OSError as e:
+        raise _fail(f"Could not write {config_file}: {e}") from e
+    out.print(f"Saved to {escape(str(config_file))}")
+    out.print(
+        "Try it: [bold]opspilot run -- <your build or test command>[/bold] "
+        "(or 'opspilot doctor' to re-check the connection)."
+    )
+
+
+def _ollama_has(installed: list[str], wanted: str | None) -> bool:
+    return bool(wanted) and any(
+        m == wanted or m.split(":", 1)[0] == wanted for m in installed
     )
 
 

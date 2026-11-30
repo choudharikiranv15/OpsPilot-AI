@@ -238,6 +238,10 @@ class OllamaProvider(Provider):
             )
         return True, f"running at {self.host}"
 
+    def list_models(self) -> list[str]:
+        data = self._get(f"{self.host}/api/tags", headers={}, timeout=3)
+        return [m.get("name", "") for m in (data.get("models") or []) if m.get("name")]
+
     def complete(self, system: str, user: str, timeout: float) -> str:
         data = self._post(
             f"{self.host}/api/generate",
