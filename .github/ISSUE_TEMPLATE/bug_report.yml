@@ -1,0 +1,50 @@
+name: Bug report
+description: OpsPilot crashed, printed an error, or did not do what the docs say.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! **Do not paste API keys, tokens or private logs.**
+        For a security problem, use the repository's Security tab instead (see SECURITY.md).
+        If the problem is a wrong or unhelpful diagnosis, use the "Wrong diagnosis" template.
+  - type: input
+    id: command
+    attributes:
+      label: Command you ran
+      placeholder: opspilot run -- npm run build
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the error message OpsPilot printed.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `opspilot doctor`
+      description: Shows the version, provider and model. It never prints API keys.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: debug
+    attributes:
+      label: Output with `--debug` (optional)
+      description: Adds provider, timing and retry details on stderr (never prompt contents). Remove anything private.
+      render: text
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Windows, macOS, Linux, Other]
+    validations:
+      required: true
+  - type: input
+    id: install
+    attributes:
+      label: How did you install OpsPilot?
+      placeholder: pipx install opspilot-ai

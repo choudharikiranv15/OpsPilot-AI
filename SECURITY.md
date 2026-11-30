@@ -24,6 +24,6 @@ OpsPilot is a local command-line tool that runs with your privileges. Its main s
 - Subprocesses (`git`, `aws`, `kubectl`, `--build-cmd`) run without a shell, with bounded output and time limits.
 - Log, file and model text is treated as untrusted. It is rendered literally in the terminal and delimited in prompts.
 - `.env` values are never read into output or prompts. Likely secrets are redacted before text is sent to a model.
-- Data goes only to local Ollama unless you explicitly opt in to a cloud provider.
+- Data goes only to the model provider you chose (with `opspilot setup` or `--provider`). With nothing chosen, only a local Ollama is used; OpsPilot never switches to a cloud provider on its own.
 
-Known limitations: redaction is pattern-based and can miss unusual secret formats, and content in logs can still try to steer the model's answer (prompt injection). That is why output is advisory and cloud use is opt-in. See the Privacy section of the [README](README.md#privacy).
+Known limitations: redaction is pattern-based and can miss unusual secret formats, and content in logs can still try to steer the model's answer (prompt injection). That is why output is advisory and a cloud provider is only used after you choose it. See the Privacy section of the [README](README.md#privacy).

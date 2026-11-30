@@ -1,0 +1,45 @@
+name: Wrong or unhelpful diagnosis
+description: OpsPilot ran, but the root cause or the suggested fix was wrong.
+labels: ["diagnosis-quality"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        These reports become test cases that improve OpsPilot for everyone.
+        **Remove secrets, internal hostnames and anything private from what you paste.**
+  - type: textarea
+    id: input
+    attributes:
+      label: The failure output OpsPilot analysed
+      description: The relevant build/test output or log lines (redacted). The smallest example that still shows the problem is best.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: What OpsPilot said
+      description: The facts and the diagnosis (paste the terminal output, or the relevant parts of `--json`).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: actual-cause
+    attributes:
+      label: What the real cause was
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Provider and model
+      description: Shown in the last line of the output, or by `opspilot doctor`.
+      placeholder: groq / llama-3.3-70b-versatile
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: OpsPilot version (`opspilot --version`)
+    validations:
+      required: true
