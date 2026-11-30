@@ -30,7 +30,7 @@ A substantial rework based on an end-to-end audit. Focus: correctness, privacy, 
 - `--provider`, `--model`, `--allow-cloud`, `--no-llm`, `--no-fix`, `--no-redact`; `--log-source` is repeatable.
 - Redaction of likely secrets and emails before any text is sent to a model.
 - Anthropic provider support.
-- Patches that fail `git apply --check` are hidden in terminal output unless `--verbose` is given (they remain in `--json` and reports).
+- Patches that fail `git apply --check`, or that would leave a Python, JSON or TOML file unparseable, are hidden in terminal output unless `--verbose` is given (they remain in `--json` and reports).
 - `python -m opspilot`.
 - Documentation consolidated into one user guide (README: usage, privacy, configuration, troubleshooting), `SECURITY.md`, and `docs/DEVELOPMENT.md` for contributors.
 

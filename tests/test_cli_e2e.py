@@ -372,7 +372,7 @@ def test_non_applying_patches_are_hidden_unless_verbose(project, fake_llm) -> No
     bad = {"edits": [{"file": "app/main.py", "find": "nope", "replace": "x"}]}
     fake_llm.queue += [ollama_reply(diagnosis_reply()), ollama_reply(bad)]
     result = run("analyze")
-    assert "did not apply to your files and are hidden" in result.stdout
+    assert "could not be applied safely" in result.stdout
     assert "-nope" not in result.stdout
     fake_llm.queue += [ollama_reply(diagnosis_reply()), ollama_reply(bad)]
     result = run("analyze", "--verbose")

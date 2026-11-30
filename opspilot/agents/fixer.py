@@ -9,12 +9,15 @@ with ``git apply --check`` when git is available.
 
 from __future__ import annotations
 
+import ast
 import difflib
+import json
 import logging
 import os
 import re
 import shutil
 import tempfile
+import tomllib
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -189,9 +192,27 @@ def _suggestion_for_file(
             before, after, fromfile=f"a/{rel}", tofile=f"b/{rel}"
         )
     )
-    return Suggestion(
-        file=rel, diff=diff, rationale=rationale, check=check_patch(root, diff)
-    )
+    check = check_patch(root, diff)
+    if check == "applies" and syntax_error(rel, updated) is not None:
+        check = "breaks_syntax"
+    return Suggestion(file=rel, diff=diff, rationale=rationale, check=check)
+
+
+def syntax_error(rel: str, text: str) -> str | None:
+    """Parse patched content for file types checkable without extra tools."""
+    suffix = Path(rel).suffix.lower()
+    try:
+        if suffix in (".py", ".pyi"):
+            ast.parse(text)
+        elif suffix == ".json":
+            json.loads(text)
+        elif suffix == ".toml":
+            tomllib.loads(text)
+        else:
+            return None
+    except (SyntaxError, ValueError) as e:
+        return str(e)[:200]
+    return None
 
 
 def apply_edit(text: str, find: str, replace: str) -> str | None:

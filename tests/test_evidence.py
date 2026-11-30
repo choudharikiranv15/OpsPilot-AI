@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from opspilot.agents.planner import build_user_prompt
 from opspilot.evidence import build_facts, project_relative
 
@@ -326,3 +328,34 @@ def test_empty_find_appends_to_file(tmp_path):
         [_edit(file="requirements.txt", find="", replace="redis==5.0.1\n")],
     )
     assert "+redis==5.0.1\n" in s.diff
+
+
+def test_patch_that_breaks_python_syntax_is_flagged(tmp_path):
+    import shutil
+
+    from opspilot.agents.fixer import _suggestion_for_file
+
+    _write(tmp_path / "app.py", b"def f():\n    return 1\n")
+    s = _suggestion_for_file(
+        tmp_path, "app.py", [_edit(file="app.py", find="return 1", replace="return (1")]
+    )
+    if shutil.which("git"):
+        assert s.check == "breaks_syntax"
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "ok"),
+    [
+        ("a.py", "x = 1\n", True),
+        ("a.py", "x = (\n", False),
+        ("a.json", '{"a": 1}', True),
+        ("a.json", '{"a": }', False),
+        ("a.toml", 'a = "b"\n', True),
+        ("a.toml", "a = \n", False),
+        ("a.js", "this is not checked", True),
+    ],
+)
+def test_syntax_error_detection(name, text, ok):
+    from opspilot.agents.fixer import syntax_error
+
+    assert (syntax_error(name, text) is None) is ok

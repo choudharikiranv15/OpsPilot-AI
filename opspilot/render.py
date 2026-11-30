@@ -20,10 +20,12 @@ DISCLAIMER = (
     "Hypotheses, next steps and patches are AI-generated from your logs and files. "
     "Verify before acting. OpsPilot never changes your files."
 )
+_UNSAFE_CHECKS = ("does_not_apply", "breaks_syntax")
 _CHECK_LABEL = {
     "applies": "patch applies cleanly (git apply --check)",
     "does_not_apply": "patch does NOT apply to the current file; treat as a sketch",
     "not_checked": "patch not checked (git not available)",
+    "breaks_syntax": "patch would leave the file with a syntax error; do not apply",
 }
 
 
@@ -111,7 +113,7 @@ def render_terminal(
 
     # Patches that failed 'git apply --check' are usually invented code; only
     # show them on request (they remain in --json and saved reports).
-    shown = [s for s in result.suggestions if verbose or s.check != "does_not_apply"]
+    shown = [s for s in result.suggestions if verbose or s.check not in _UNSAFE_CHECKS]
     hidden_patches = len(result.suggestions) - len(shown)
     if shown:
         console.print()
@@ -126,8 +128,8 @@ def render_terminal(
     if hidden_patches:
         console.print()
         console.print(
-            f"[dim]{hidden_patches} proposed patch(es) did not apply to your files "
-            "and are hidden (see --verbose, --json or -o report.md).[/dim]"
+            f"[dim]{hidden_patches} proposed patch(es) could not be applied safely to "
+            "your files and are hidden (see --verbose, --json or -o report.md).[/dim]"
         )
 
     for warning in result.warnings:

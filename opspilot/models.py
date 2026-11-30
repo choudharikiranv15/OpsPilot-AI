@@ -55,7 +55,9 @@ class Suggestion(BaseModel):
     file: str
     diff: str
     rationale: str = ""
-    check: Literal["applies", "does_not_apply", "not_checked"] = "not_checked"
+    check: Literal["applies", "does_not_apply", "breaks_syntax", "not_checked"] = (
+        "not_checked"
+    )
 
 
 class LLMUsage(BaseModel):
