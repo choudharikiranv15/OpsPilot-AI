@@ -46,8 +46,15 @@ def make_settings(**kwargs: Any) -> OpsPilotSettings:
 
 
 class FakeResponse:
-    def __init__(self, status_code: int = 200, payload: Any = None, text: str = ""):
+    def __init__(
+        self,
+        status_code: int = 200,
+        payload: Any = None,
+        text: str = "",
+        headers: dict[str, str] | None = None,
+    ):
         self.status_code = status_code
+        self.headers = headers or {}
         self._payload = payload
         self.text = text or (json.dumps(payload) if payload is not None else "")
 

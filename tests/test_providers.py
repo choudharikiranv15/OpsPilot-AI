@@ -8,6 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from opspilot.cli import app
+from opspilot.exceptions import LLMProviderUnavailableError
 from opspilot.llm import PROVIDERS, LLMRouter, providers_with_keys
 from opspilot.providers import CATALOG, choose_model
 from opspilot.settings import OpsPilotSettings
@@ -226,3 +227,133 @@ def test_api_keys_never_appear_in_json_output(tmp_path, monkeypatch) -> None:
     )
     assert result.exit_code == 0, result.output
     assert "sk-very-secret-value" not in result.output
+
+
+# --- rate limits, quota and revoked keys ----------------------------------------------
+
+
+def _router(
+    provider: str, session: FakeSession, sleeps: list, waits: list | None = None
+):
+    return LLMRouter(
+        settings(provider=provider, model="m", max_retries=2, deadline=300),
+        session=session,
+        sleep=sleeps.append,
+        on_wait=(lambda name, s: waits.append((name, s)))
+        if waits is not None
+        else None,
+    )
+
+
+def test_rate_limit_honours_retry_after(monkeypatch) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    session = FakeSession()
+    session.queue += [
+        FakeResponse(
+            429,
+            {"error": {"message": "Rate limit reached for model m"}},
+            headers={"Retry-After": "12"},
+        ),
+        chat_reply(),
+    ]
+    sleeps: list = []
+    waits: list = []
+    assert _router("groq", session, sleeps, waits).complete("s", "u") == '{"ok": true}'
+    assert sleeps == [12.0]
+    assert waits == [("groq", 12.0)]
+
+
+def test_gemini_retry_delay_is_read_from_the_error_body(monkeypatch) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "k")
+    session = FakeSession()
+    body = {
+        "error": {
+            "code": 429,
+            "message": "You exceeded your current quota",
+            "details": [
+                {
+                    "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                    "retryDelay": "7s",
+                }
+            ],
+        }
+    }
+    session.queue += [
+        FakeResponse(429, body),
+        FakeResponse(200, {"candidates": [{"content": {"parts": [{"text": "{}"}]}}]}),
+    ]
+    sleeps: list = []
+    assert _router("gemini", session, sleeps).complete("s", "u") == "{}"
+    assert sleeps == [7.0]
+
+
+def test_retry_after_is_capped(monkeypatch) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    session = FakeSession()
+    session.queue += [
+        FakeResponse(
+            429, {"error": {"message": "slow down"}}, headers={"Retry-After": "3600"}
+        ),
+        chat_reply(),
+    ]
+    sleeps: list = []
+    _router("groq", session, sleeps).complete("s", "u")
+    assert sleeps == [60.0]
+
+
+def test_persistent_rate_limit_message_includes_provider_reason(monkeypatch) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    session = FakeSession()
+    session.queue += [
+        FakeResponse(429, {"error": {"message": "free-models-per-min exceeded"}})
+    ] * 3
+    with pytest.raises(LLMProviderUnavailableError) as info:
+        _router("openrouter", session, []).complete("s", "u")
+    text = str(info.value)
+    assert "Rate limited by openrouter: free-models-per-min exceeded" in text
+    assert "opspilot setup" in text
+
+
+def test_openai_insufficient_quota_fails_fast(monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    session = FakeSession()
+    session.queue.append(
+        FakeResponse(
+            429,
+            {
+                "error": {
+                    "message": "You exceeded your current quota, please check your plan.",
+                    "type": "insufficient_quota",
+                    "code": "insufficient_quota",
+                }
+            },
+        )
+    )
+    sleeps: list = []
+    with pytest.raises(LLMProviderUnavailableError) as info:
+        _router("openai", session, sleeps).complete("s", "u")
+    assert sleeps == [] and len(session.posts) == 1
+    assert "no credit or quota left" in str(info.value)
+
+
+def test_payment_required_fails_fast(monkeypatch) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
+    session = FakeSession()
+    session.queue.append(
+        FakeResponse(402, {"error": {"message": "Insufficient Balance"}})
+    )
+    sleeps: list = []
+    with pytest.raises(LLMProviderUnavailableError) as info:
+        _router("deepseek", session, sleeps).complete("s", "u")
+    assert sleeps == []
+    assert "Insufficient Balance" in str(info.value)
+
+
+def test_revoked_key_during_a_run_is_explained(monkeypatch) -> None:
+    monkeypatch.setenv("MISTRAL_API_KEY", "k")
+    session = FakeSession()
+    session.queue.append(FakeResponse(401, {"message": "Unauthorized"}))
+    with pytest.raises(LLMProviderUnavailableError) as info:
+        _router("mistral", session, []).complete("s", "u")
+    assert "mistral rejected the API key (HTTP 401)" in str(info.value)
+    assert len(session.posts) == 1

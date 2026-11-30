@@ -91,6 +91,14 @@ def _announce_provider(status: ProviderStatus) -> None:
     err.print(f"[{style}]Using LLM: {escape(status.label)}[/{style}]")
 
 
+def _announce_wait(provider: str, seconds: float) -> None:
+    """Explain a pause when the provider asks us to slow down."""
+    err.print(
+        f"[yellow]{escape(provider)} is rate-limiting requests; "
+        f"retrying in {seconds:.0f}s[/yellow]"
+    )
+
+
 def _settings(**overrides):
     """Load settings; report configuration mistakes as a clean error (exit 2)."""
     try:
@@ -176,7 +184,7 @@ def _execute(
 
     router = None
     if use_llm:
-        router = LLMRouter(settings, notify=_announce_provider)
+        router = LLMRouter(settings, notify=_announce_provider, on_wait=_announce_wait)
         if not router.ready():
             err.print("[red]Error:[/red] no permitted LLM provider is ready.")
             for status in router.statuses():
@@ -453,7 +461,7 @@ def run(
     )
     router = None
     if not no_llm:
-        router = LLMRouter(settings, notify=_announce_provider)
+        router = LLMRouter(settings, notify=_announce_provider, on_wait=_announce_wait)
         if not router.ready():
             err.print(
                 "[yellow]No LLM provider is ready, so only the extracted facts are "

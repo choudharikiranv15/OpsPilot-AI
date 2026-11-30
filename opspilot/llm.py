@@ -122,8 +122,23 @@ class Provider:
         except requests.RequestException as e:
             raise LLMResponseError(self.name, str(e)) from e
 
+        if response.status_code in (401, 403):
+            raise LLMConfigError(
+                f"{self.name} rejected the API key (HTTP {response.status_code})",
+                _error_message(response) + ". Run 'opspilot setup' to update it.",
+            )
+        if response.status_code == 402 or _is_quota_exhausted(response):
+            raise LLMConfigError(
+                self.name,
+                f"the account has no credit or quota left "
+                f"(HTTP {response.status_code}: {_error_message(response)}). "
+                "Add credit with the provider, use a free model, or choose "
+                "another provider with 'opspilot setup'.",
+            )
         if response.status_code == 429:
-            raise LLMRateLimitError(self.name)
+            raise LLMRateLimitError(
+                self.name, _error_message(response), _retry_after(response)
+            )
         if response.status_code >= 400:
             raise LLMResponseError(
                 self.name,
@@ -194,6 +209,50 @@ class Provider:
             )
         self.model = choice
         return True, f"API key configured; model chosen automatically: {choice}"
+
+
+_MAX_RETRY_AFTER = 60.0
+
+
+def _error_object(response: requests.Response) -> dict[str, Any]:
+    try:
+        data = response.json()
+    except ValueError:
+        return {}
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        data = data[0]  # some Google endpoints wrap the error in a list
+    err = data.get("error") if isinstance(data, dict) else None
+    return err if isinstance(err, dict) else {}
+
+
+def _is_quota_exhausted(response: requests.Response) -> bool:
+    """A 429 that means "no credit or billing", not "slow down" (OpenAI style)."""
+    if response.status_code != 429:
+        return False
+    err = _error_object(response)
+    return "insufficient_quota" in (str(err.get("code")), str(err.get("type")))
+
+
+def _retry_after(response: requests.Response) -> float | None:
+    """Seconds to wait from Retry-After, or Gemini's RetryInfo, capped."""
+    value: str | None = None
+    headers = getattr(response, "headers", None) or {}
+    try:
+        value = headers.get("Retry-After") or headers.get("retry-after")
+    except AttributeError:
+        value = None
+    if not value:
+        for detail in _error_object(response).get("details") or []:
+            if isinstance(detail, dict) and detail.get("retryDelay"):
+                value = str(detail["retryDelay"]).rstrip("s")
+                break
+    try:
+        seconds = float(value) if value else None
+    except ValueError:
+        return None  # an HTTP date; fall back to normal backoff
+    if seconds is None or seconds < 0:
+        return None
+    return min(seconds, _MAX_RETRY_AFTER)
 
 
 def _error_message(response: requests.Response) -> str:
@@ -560,9 +619,11 @@ class LLMRouter:
         deadline: Deadline | None = None,
         session: requests.Session | None = None,
         notify: Callable[[ProviderStatus], None] | None = None,
+        on_wait: Callable[[str, float], None] | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ):
         self.settings = settings
+        self._on_wait = on_wait
         self.deadline = deadline or Deadline(settings.deadline)
         self._session = session or make_session()
         self.providers = [
@@ -643,15 +704,25 @@ class LLMRouter:
                 )
                 return text
             except LLMError as e:
+                wait = delay
+                if isinstance(e, LLMRateLimitError) and e.retry_after is not None:
+                    wait = max(delay, e.retry_after)
                 can_retry = (
                     e.retryable
                     and attempt < self.settings.max_retries
-                    and self.deadline.remaining() > delay
+                    and self.deadline.remaining() > wait
                 )
                 if not can_retry:
                     raise
-                log.debug("transient error from %s (%s); retrying", provider.name, e)
-                self._sleep(delay)
+                log.debug(
+                    "transient error from %s (%s); retrying in %.0fs",
+                    provider.name,
+                    e,
+                    wait,
+                )
+                if self._on_wait and wait >= 5:
+                    self._on_wait(provider.name, wait)
+                self._sleep(wait)
                 delay *= 2
         raise AssertionError("unreachable")  # pragma: no cover
 

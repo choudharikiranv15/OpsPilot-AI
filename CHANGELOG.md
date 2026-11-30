@@ -31,6 +31,7 @@ A substantial rework based on an end-to-end audit. Focus: correctness, privacy, 
 - When no model is set, a current chat model is chosen from the provider's model list instead of a hard-coded ID that may be retired.
 - Clear errors for an unknown provider, a missing key (with the URL to get one), a rejected key, and a model the provider does not offer. When keys are set but no provider is chosen, the message names the `--provider` to use.
 - `opspilot doctor` shows configuration and provider readiness, and checks the API key and model without spending tokens.
+- Rate limits: OpsPilot waits as long as the provider asks (`Retry-After`, Gemini's `retryDelay`; at most 60 s) and says so. An account with no credit (HTTP 402, or OpenAI's `insufficient_quota`) or a revoked key fails at once with a clear message instead of being retried.
 - `opspilot run -- <command>` runs a build or test command with live output and, only if it fails, analyses that output; it exits with the command's exit code.
 - `--provider`, `--model`, `--allow-cloud`, `--no-llm`, `--no-fix`, `--no-redact`; `--log-source` is repeatable.
 - Redaction of likely secrets and emails before any text is sent to a model.

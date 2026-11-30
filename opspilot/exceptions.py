@@ -58,9 +58,20 @@ class LLMRateLimitError(LLMError):
 
     retryable = True
 
-    def __init__(self, provider: str):
+    def __init__(
+        self, provider: str, detail: str = "", retry_after: float | None = None
+    ):
         self.provider = provider
-        super().__init__(f"Rate limited by {provider}")
+        self.detail = detail
+        # Seconds the provider asked us to wait (Retry-After), if it said.
+        self.retry_after = retry_after
+        message = f"Rate limited by {provider}"
+        if detail:
+            message += f": {detail}"
+        super().__init__(
+            message + ". Wait a minute and retry, or choose another model "
+            "with 'opspilot setup'."
+        )
 
 
 class LLMResponseError(LLMError):
