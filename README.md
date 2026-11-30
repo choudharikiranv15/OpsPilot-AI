@@ -51,6 +51,8 @@ It asks which provider you want, takes your API key (hidden input), lets you pic
 | xAI (Grok) | `xai` | `XAI_API_KEY` | <https://console.x.ai> |
 | Together AI | `together` | `TOGETHER_API_KEY` | <https://api.together.ai/settings/api-keys> |
 | Fireworks AI | `fireworks` | `FIREWORKS_API_KEY` | <https://fireworks.ai/account/api-keys> |
+| Azure OpenAI (Azure AI Foundry) | `azure` | `AZURE_OPENAI_API_KEY` plus `AZURE_OPENAI_ENDPOINT`; the model is your deployment name | your resource's *Keys and Endpoint* page in the Azure portal |
+| Hugging Face Inference Providers (needs credits or PRO) | `huggingface` | `HF_TOKEN` (fine-grained, "Make calls to Inference Providers") | <https://huggingface.co/settings/tokens> |
 | Any OpenAI-compatible API (company gateway, LiteLLM, vLLM, LM Studio...) | `custom` | `OPSPILOT_CUSTOM_API_KEY` (optional) plus `OPSPILOT_CUSTOM_BASE_URL` | your provider |
 | Ollama (local, private) | `ollama` | none | <https://ollama.com/download> |
 
@@ -175,6 +177,7 @@ Settings come from command-line flags, environment variables, or `~/.config/opsp
 | `OPSPILOT_MODEL` | chosen automatically | Model for the selected provider. Set by `opspilot setup`. |
 | Provider API keys | | The variables listed in [Connect a model](#connect-a-model). Also accepted with an `OPSPILOT_` prefix, or in the config file. |
 | `OPSPILOT_CUSTOM_BASE_URL` | | Base URL for `--provider custom`, usually ending in `/v1` |
+| `AZURE_OPENAI_ENDPOINT` | | Your Azure OpenAI resource URL (`https://NAME.openai.azure.com`); `/openai/v1` is added if missing |
 | `OPSPILOT_ALLOW_CLOUD` | `false` | With `auto`, fall back from Ollama to cloud providers that have keys |
 | `OPSPILOT_OLLAMA_HOST` | `http://localhost:11434` | Ollama server URL |
 | `OPSPILOT_OLLAMA_MODEL` | `llama3` | Must already be pulled |

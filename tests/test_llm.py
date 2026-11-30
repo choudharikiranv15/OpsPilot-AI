@@ -22,13 +22,17 @@ from opspilot.llm import (
     parse_json_object,
     permitted_provider_names,
 )
+from opspilot.providers import CATALOG
 from opspilot.settings import OpsPilotSettings
 
-PROVIDER_KEY_VARS = (
-    "GOOGLE_API_KEY",
-    "GEMINI_API_KEY",
-    "OPENROUTER_API_KEY",
-    "ANTHROPIC_API_KEY",
+# Every key and endpoint variable a provider reads, so the developer's own
+# environment (e.g. an HF_TOKEN) never leaks into tests.
+PROVIDER_KEY_VARS = tuple(
+    dict.fromkeys(
+        var
+        for info in CATALOG.values()
+        for var in (*info.key_env, *((info.endpoint_env,) if info.endpoint_env else ()))
+    )
 )
 
 

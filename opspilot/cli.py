@@ -536,7 +536,9 @@ def setup(
         None, "--model", help="Model to use (skips the question)."
     ),
     base_url: str = typer.Option(
-        None, "--base-url", help="API base URL for --provider custom (ending in /v1)."
+        None,
+        "--base-url",
+        help="Endpoint for --provider custom (ending in /v1) or azure (resource URL).",
     ),
     no_test: bool = typer.Option(
         False, "--no-test", help="Do not send a test request to the provider."
@@ -552,8 +554,9 @@ def setup(
     Connect OpsPilot to a model provider and save it as your default.
 
     Works with OpenAI, Anthropic, Gemini, Groq, DeepSeek, Mistral, xAI,
-    Together, Fireworks, OpenRouter, any OpenAI-compatible endpoint, or a
-    local Ollama. Settings are saved to ~/.config/opspilot/config.env.
+    Together, Fireworks, OpenRouter, Azure OpenAI, Hugging Face, any
+    OpenAI-compatible endpoint, or a local Ollama. Settings are saved to
+    ~/.config/opspilot/config.env.
 
     Examples:
 
@@ -589,14 +592,14 @@ def _setup_flow(
             info = CATALOG[name]
             found = (
                 " [green](key found)[/green]"
-                if info.is_cloud and name != "custom" and base.api_key(name)
+                if info.is_cloud and not info.key_optional and base.api_key(name)
                 else ""
             )
             out.print(f"  {i:>2}) {escape(info.label)}{found}")
         keyed = [
             i
             for i, n in enumerate(names, 1)
-            if CATALOG[n].is_cloud and n != "custom" and base.api_key(n)
+            if CATALOG[n].is_cloud and not CATALOG[n].key_optional and base.api_key(n)
         ]
         default = str(keyed[0]) if keyed else "1"
         answer = typer.prompt("Number or name", default=default).strip().lower()
@@ -618,14 +621,22 @@ def _setup_flow(
             f"sent to {escape(info.label)}. Likely secrets are masked first."
         )
 
+    if info.note:
+        out.print(escape(info.note))
+
     # 2. Endpoint and key
-    if provider == "custom":
-        base_url = base_url or base.custom_base_url
-        if not base_url and not yes:
-            base_url = typer.prompt("API base URL (OpenAI-compatible, ending in /v1)")
-        if not base_url:
-            raise _fail("--base-url is required for the custom provider.", 2)
-        updates["OPSPILOT_CUSTOM_BASE_URL"] = base_url.strip()
+    endpoint = None
+    if info.endpoint_env:
+        endpoint = base_url or base.endpoint(provider)
+        if not endpoint and not yes:
+            endpoint = typer.prompt(info.endpoint_prompt)
+        if not endpoint or not endpoint.strip():
+            raise _fail(
+                f"--base-url (or {info.endpoint_env}) is required for {provider}.", 2
+            )
+        endpoint = endpoint.strip()
+        updates[info.endpoint_env] = pending_values[info.endpoint_env] = endpoint
+    if info.key_optional:
         if not base.api_key(provider) and not yes:
             key = typer.prompt(
                 "API key (leave empty if none)",
@@ -656,14 +667,10 @@ def _setup_flow(
                 raise _fail("No API key entered.", 2)
             updates[info.key_env[0]] = pending_values[info.key_env[0]] = key
 
-    trial = base.model_copy(
-        update={
-            "provider": provider,
-            "model": model,
-            "custom_base_url": updates.get("OPSPILOT_CUSTOM_BASE_URL")
-            or base.custom_base_url,
-        }
-    )
+    trial_update = {"provider": provider, "model": model}
+    if provider == "custom" and endpoint:
+        trial_update["custom_base_url"] = endpoint  # the field outranks file values
+    trial = base.model_copy(update=trial_update)
     trial._file_values = {**base._file_values, **pending_values}
     session = llm.make_session()
 
@@ -691,7 +698,8 @@ def _setup_flow(
                 out.print("Available models (recommended first):")
                 for name in ([recommended] if recommended else []) + shown:
                     out.print(f"  - {escape(name)}")
-            model = typer.prompt("Model", default=recommended or "").strip()
+            label = info.model_hint.capitalize() if info.model_hint else "Model"
+            model = typer.prompt(label, default=recommended or "").strip()
         if not model:
             raise _fail("No model selected; pass --model.", 2)
     updates["OPSPILOT_MODEL"] = model

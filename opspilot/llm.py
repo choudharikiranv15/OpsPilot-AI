@@ -478,31 +478,52 @@ class OpenAICompatProvider(Provider):
 
     @property
     def base_url(self) -> str:
-        if self.name == "custom":
-            return (self.settings.custom_base_url or "").rstrip("/")
+        if self.info.endpoint_env:
+            return self.settings.endpoint(self.name) or ""
         return (self.info.base_url or "").rstrip("/")
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json", **self.info.extra_headers}
         key = self.settings.api_key(self.name)
         if key:
-            headers["Authorization"] = f"Bearer {key.get_secret_value()}"
+            if self.info.key_header:
+                headers[self.info.key_header] = key.get_secret_value()
+            else:
+                headers["Authorization"] = f"Bearer {key.get_secret_value()}"
         return headers
 
     def _check(self) -> tuple[bool, str]:
-        if self.name == "custom":
-            if not self.base_url:
-                return False, (
-                    "Set OPSPILOT_CUSTOM_BASE_URL to your OpenAI-compatible endpoint "
-                    "(ending in /v1), or run 'opspilot setup'."
-                )
-        elif not self.settings.api_key(self.name):
-            return False, _missing_key_detail(self.info)
+        info = self.info
+        if info.endpoint_env and not self.base_url:
+            return False, (
+                f"{info.endpoint_env} is not set ({info.endpoint_prompt}). "
+                "Or run 'opspilot setup'."
+            )
+        if not info.key_optional and not self.settings.api_key(self.name):
+            return False, _missing_key_detail(info)
         if not self.model:
-            return self._auto_model(self.info.model_prefs)
-        return True, "API key configured" if self.name != "custom" else self.base_url
+            if not info.lists_models:
+                return False, (
+                    f"set OPSPILOT_MODEL to {info.model_hint or 'a model ID'}, "
+                    "or run 'opspilot setup'"
+                )
+            return self._auto_model(info.model_prefs)
+        return True, self.base_url if info.key_optional else "API key configured"
+
+    def verify(self) -> tuple[bool, str]:
+        if self.info.lists_models:
+            return super().verify()
+        status = self.status()
+        if not status.ready:
+            return False, status.detail
+        return True, (
+            f"endpoint and key configured; {self.model} is checked on the first "
+            "request ('opspilot setup' sends a test request)"
+        )
 
     def list_models(self) -> list[str]:
+        if not self.info.lists_models:
+            return []
         data = self._get(f"{self.base_url}/models", headers=self._headers())
         items = data.get("data", []) if isinstance(data, dict) else data
         return [
@@ -519,18 +540,17 @@ class OpenAICompatProvider(Provider):
         }
         if minimal:
             return payload
-        if self.name != "openai":
-            # OpenAI's newer models only accept their default temperature and
-            # count reasoning in the token limit, so neither is sent to them.
+        if self.info.sampling:
             payload["temperature"] = TEMPERATURE
             payload["max_tokens"] = MAX_OUTPUT_TOKENS
-        if self.name not in ("openrouter", "custom"):
+        if self.info.json_mode:
             payload["response_format"] = {"type": "json_object"}
         return payload
 
     def complete(self, system: str, user: str, timeout: float) -> str:
-        if self.name != "custom" and not self.settings.api_key(self.name):
-            raise LLMConfigError(_missing_key_detail(self.info))
+        status = self.status()  # cached; also resolves an automatic model
+        if not status.ready:
+            raise LLMConfigError(status.detail)
         url = f"{self.base_url}/chat/completions"
         try:
             data = self._post(
@@ -583,13 +603,13 @@ PROVIDERS: dict[str, type[Provider]] = {
 
 
 def providers_with_keys(settings: OpsPilotSettings) -> list[str]:
-    """Cloud providers that have an API key (or base URL, for custom) configured."""
+    """Cloud providers that have their key (and endpoint, if needed) configured."""
     found = []
     for name in CLOUD_PROVIDERS:
-        if name == "custom":
-            if settings.custom_base_url:
-                found.append(name)
-        elif settings.api_key(name):
+        info = CATALOG[name]
+        if info.endpoint_env and not settings.endpoint(name):
+            continue
+        if info.key_optional or settings.api_key(name):
             found.append(name)
     return found
 

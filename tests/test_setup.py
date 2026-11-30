@@ -257,3 +257,34 @@ def test_run_offers_setup_after_the_command_fails(env, monkeypatch) -> None:
     assert result.exit_code == 3, result.output
     assert "OPSPILOT_PROVIDER=openai" in config.read_text("utf-8")
     assert "Using LLM: openai" in result.stderr
+
+
+def test_azure_setup_asks_for_endpoint_key_and_deployment(env) -> None:
+    config, session = env
+    session.queue.append(chat_ok())
+    result = run(
+        "setup",
+        "--provider",
+        "azure",
+        input="https://myres.openai.azure.com\naz-key\nprod-gpt\n",
+    )
+    assert result.exit_code == 0, result.output
+    shown = " ".join(result.output.split())  # Rich wraps long lines
+    assert "Keys and Endpoint" in shown
+    assert "Your deployment name" in shown
+    saved = config.read_text("utf-8")
+    assert "AZURE_OPENAI_ENDPOINT=https://myres.openai.azure.com\n" in saved
+    assert "AZURE_OPENAI_API_KEY=az-key" in saved
+    assert "OPSPILOT_MODEL=prod-gpt" in saved
+    sent = session.posts[0]
+    assert sent["url"].startswith("https://myres.openai.azure.com/openai/v1/")
+    assert sent["headers"]["api-key"] == "az-key"
+
+
+def test_azure_noninteractive_setup_requires_a_deployment(env, monkeypatch) -> None:
+    config, _ = env
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "k")
+    monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://myres.openai.azure.com")
+    result = run("setup", "--provider", "azure", "--yes")
+    assert result.exit_code == 2 and "--model" in result.stderr
+    assert not config.exists()

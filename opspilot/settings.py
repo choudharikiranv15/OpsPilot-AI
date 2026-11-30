@@ -31,7 +31,12 @@ from pydantic import (
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from opspilot.exceptions import OpsPilotError
-from opspilot.providers import CATALOG, CLOUD_PROVIDER_NAMES, PROVIDER_NAMES
+from opspilot.providers import (
+    CATALOG,
+    CLOUD_PROVIDER_NAMES,
+    PROVIDER_NAMES,
+    normalize_endpoint,
+)
 
 CLOUD_PROVIDERS = CLOUD_PROVIDER_NAMES
 
@@ -166,6 +171,23 @@ class OpsPilotSettings(BaseSettings):
             if value and value.strip():
                 return SecretStr(value.strip())
         return None
+
+    def endpoint(self, provider: str) -> str | None:
+        """Per-user API URL (custom gateway, Azure resource), normalised."""
+        info = CATALOG.get(provider)
+        if info is None or not info.endpoint_env:
+            return None
+        value = self.custom_base_url if provider == "custom" else None
+        names = [info.endpoint_env]
+        if not info.endpoint_env.startswith("OPSPILOT_"):
+            names.append(f"OPSPILOT_{info.endpoint_env}")
+        for name in names:
+            if value and value.strip():
+                break
+            value = os.environ.get(name) or self._file_values.get(name)
+        if not value or not value.strip():
+            return None
+        return normalize_endpoint(info, value)
 
     @property
     def primary_provider(self) -> str:

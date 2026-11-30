@@ -26,6 +26,21 @@ class ProviderInfo:
     default_model: str | None = None
     extra_headers: dict[str, str] = field(default_factory=dict)
     note: str = ""
+    # Providers whose URL is per user (custom gateways, Azure resources) read
+    # it from this variable; the matching suffix is appended when missing.
+    endpoint_env: str | None = None
+    endpoint_prompt: str = "API base URL"
+    endpoint_suffix: str = ""
+    # Header carrying the key; None means "Authorization: Bearer <key>".
+    key_header: str | None = None
+    key_optional: bool = False
+    # Whether the API lists models (GET /models) and accepts JSON mode and
+    # temperature/max_tokens. Unsupported ones are simply not sent.
+    lists_models: bool = True
+    json_mode: bool = True
+    sampling: bool = True
+    # What OPSPILOT_MODEL means for this provider, when it is not a model ID.
+    model_hint: str = ""
 
 
 _ENTRIES: dict[str, ProviderInfo] = {
@@ -43,6 +58,9 @@ _ENTRIES: dict[str, ProviderInfo] = {
             "OpenAI",
             "openai",
             base_url="https://api.openai.com/v1",
+            # Newer OpenAI models only accept their default temperature and count
+            # reasoning in the token limit, so neither is sent.
+            sampling=False,
             key_env=("OPENAI_API_KEY",),
             key_url="https://platform.openai.com/api-keys",
             model_prefs=(r"^gpt-[\d.]+-mini$", r"^gpt-[\d.o]+-mini$", r"^gpt-[\d.o]+$"),
@@ -142,14 +160,53 @@ _ENTRIES: dict[str, ProviderInfo] = {
                 "HTTP-Referer": "https://github.com/choudharikiranv15/OpsPilot-AI",
                 "X-Title": "OpsPilot",
             },
+            json_mode=False,  # not supported by every routed model
+        ),
+        ProviderInfo(
+            "azure",
+            "Azure OpenAI (Azure AI Foundry)",
+            "openai",
+            key_env=("AZURE_OPENAI_API_KEY",),
+            key_url="https://portal.azure.com",
+            endpoint_env="AZURE_OPENAI_ENDPOINT",
+            endpoint_prompt=(
+                "Azure OpenAI endpoint (e.g. https://YOUR-RESOURCE.openai.azure.com)"
+            ),
+            endpoint_suffix="/openai/v1",
+            key_header="api-key",
+            lists_models=False,  # the v1 API has no deployment listing
+            sampling=False,  # deployments may be reasoning models
+            model_hint="your deployment name",
+            note="The key and endpoint are on your Azure OpenAI resource, under "
+            "'Keys and Endpoint'.",
+        ),
+        ProviderInfo(
+            "huggingface",
+            "Hugging Face Inference Providers",
+            "openai",
+            base_url="https://router.huggingface.co/v1",
+            key_env=("HF_TOKEN",),
+            key_url="https://huggingface.co/settings/tokens",
+            model_prefs=(
+                r"^deepseek-ai/DeepSeek-V\d",
+                r"Llama-3\.3-70B-Instruct",
+                r"Qwen.*-Instruct",
+            ),
+            json_mode=False,  # not documented for the router
+            note="Use a fine-grained token with the 'Make calls to Inference "
+            "Providers' permission. Requires Hugging Face credits or PRO.",
         ),
         ProviderInfo(
             "custom",
             "Custom OpenAI-compatible endpoint",
             "openai",
             key_env=("OPSPILOT_CUSTOM_API_KEY",),
-            note="Set OPSPILOT_CUSTOM_BASE_URL (e.g. a LiteLLM or vLLM server, "
-            "or a company gateway) and OPSPILOT_MODEL.",
+            endpoint_env="OPSPILOT_CUSTOM_BASE_URL",
+            endpoint_prompt="API base URL (OpenAI-compatible, ending in /v1)",
+            key_optional=True,
+            json_mode=False,
+            note="For example a LiteLLM or vLLM server, LM Studio, or a company "
+            "gateway.",
         ),
     ]
 }
@@ -166,6 +223,8 @@ _ORDER = (
     "xai",
     "together",
     "fireworks",
+    "azure",
+    "huggingface",
     "custom",
     "ollama",
 )
@@ -182,6 +241,16 @@ _NON_CHAT = re.compile(
     re.I,
 )
 _DATED = re.compile(r"\d{4}-?\d{2}-?\d{2}|-\d{4}$|preview|exp", re.I)
+
+
+def normalize_endpoint(info: ProviderInfo, url: str) -> str:
+    """Trim a user-supplied endpoint and add the provider's API path if missing."""
+    url = url.strip().rstrip("/")
+    suffix = info.endpoint_suffix
+    if suffix and not url.endswith(suffix):
+        head = suffix.rsplit("/", 1)[0]  # "/openai" for "/openai/v1"
+        url = url + "/v1" if head and url.endswith(head) else url + suffix
+    return url
 
 
 def choose_model(model_ids: list[str], prefs: tuple[str, ...]) -> str | None:

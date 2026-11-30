@@ -60,8 +60,9 @@ def test_choose_model_none_when_nothing_matches() -> None:
 def test_every_catalog_entry_has_a_provider_class() -> None:
     assert set(PROVIDERS) == set(CATALOG)
     for name, info in CATALOG.items():
-        if info.kind == "openai" and name != "custom":
-            assert info.base_url and info.key_env and info.key_url
+        if info.kind == "openai":
+            assert info.base_url or info.endpoint_env, name
+            assert info.key_env and (info.key_url or info.key_optional), name
 
 
 # --- OpenAI-compatible requests -------------------------------------------------------
@@ -357,3 +358,66 @@ def test_revoked_key_during_a_run_is_explained(monkeypatch) -> None:
         _router("mistral", session, []).complete("s", "u")
     assert "mistral rejected the API key (HTTP 401)" in str(info.value)
     assert len(session.posts) == 1
+
+
+# --- Azure OpenAI and Hugging Face ------------------------------------------------------
+
+
+def test_azure_uses_api_key_header_and_v1_endpoint(monkeypatch) -> None:
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "az-key")
+    monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://myres.openai.azure.com/")
+    session = FakeSession()
+    session.queue.append(chat_reply())
+    router = LLMRouter(settings(provider="azure", model="my-gpt"), session=session)
+    assert router.complete("Reply in JSON", "u") == '{"ok": true}'
+    sent = session.posts[0]
+    assert sent["url"] == "https://myres.openai.azure.com/openai/v1/chat/completions"
+    assert sent["headers"]["api-key"] == "az-key"
+    assert "Authorization" not in sent["headers"]
+    body = sent["json"]
+    assert body["model"] == "my-gpt"
+    assert body["response_format"] == {"type": "json_object"}
+    assert "temperature" not in body and "max_tokens" not in body
+    assert session.gets == []  # no model listing on Azure
+
+
+def test_azure_needs_endpoint_and_deployment(monkeypatch) -> None:
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "az-key")
+    detail = LLMRouter(settings(provider="azure"), session=FakeSession()).statuses()[0]
+    assert not detail.ready and "AZURE_OPENAI_ENDPOINT" in detail.detail
+    monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://myres.openai.azure.com")
+    detail = LLMRouter(settings(provider="azure"), session=FakeSession()).statuses()[0]
+    assert not detail.ready and "deployment name" in detail.detail
+
+
+def test_azure_verify_does_not_claim_the_key_was_checked(monkeypatch) -> None:
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "az-key")
+    monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://myres.openai.azure.com")
+    provider = PROVIDERS["azure"](settings(provider="azure", model="d"), FakeSession())
+    ok, detail = provider.verify()
+    assert ok and "checked on the first request" in detail
+
+
+def test_azure_counts_as_configured_only_with_endpoint(monkeypatch) -> None:
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "az-key")
+    assert "azure" not in providers_with_keys(settings())
+    monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://myres.openai.azure.com")
+    assert "azure" in providers_with_keys(settings())
+
+
+def test_huggingface_router_with_auto_model(monkeypatch) -> None:
+    monkeypatch.setenv("HF_TOKEN", "hf_x")
+    session = FakeSession()
+    session.get_routes["router.huggingface.co/v1/models"] = models(
+        "deepseek-ai/DeepSeek-V3-0324",
+        "deepseek-ai/DeepSeek-V4.1-Flash",
+        "some-org/embedder",
+    )
+    session.queue.append(chat_reply())
+    router = LLMRouter(settings(provider="huggingface"), session=session)
+    router.complete("s", "u")
+    sent = session.posts[0]
+    assert sent["url"] == "https://router.huggingface.co/v1/chat/completions"
+    assert sent["headers"]["Authorization"] == "Bearer hf_x"
+    assert sent["json"]["model"] == "deepseek-ai/DeepSeek-V4.1-Flash"
+    assert "response_format" not in sent["json"]
