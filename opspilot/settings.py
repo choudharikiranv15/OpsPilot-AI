@@ -56,6 +56,9 @@ class OpsPilotSettings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+        # Allow OpsPilotSettings(google_api_key=...) as well as the env aliases;
+        # older pydantic-settings releases only accept the alias otherwise.
+        populate_by_name=True,
     )
 
     # Provider selection
