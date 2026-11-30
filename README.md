@@ -31,7 +31,7 @@ pipx install git+https://github.com/choudharikiranv15/OpsPilot-AI.git
 
 ## Connect a model
 
-Run the setup once:
+Run the setup once (or just start using OpsPilot: the first time it needs a model, it offers to run this for you):
 
 ```bash
 opspilot setup

@@ -99,6 +99,10 @@ def _announce_wait(provider: str, seconds: float) -> None:
     )
 
 
+def _make_router(settings) -> LLMRouter:
+    return LLMRouter(settings, notify=_announce_provider, on_wait=_announce_wait)
+
+
 def _settings(**overrides):
     """Load settings; report configuration mistakes as a clean error (exit 2)."""
     try:
@@ -184,7 +188,14 @@ def _execute(
 
     router = None
     if use_llm:
-        router = LLMRouter(settings, notify=_announce_provider, on_wait=_announce_wait)
+        router = _make_router(settings)
+        if not router.ready() and _offer_setup(provider, output_json):
+            settings = _settings(
+                model=model,
+                allow_cloud=allow_cloud or None,
+                redact=False if no_redact else None,
+            )
+            router = _make_router(settings)
         if not router.ready():
             err.print("[red]Error:[/red] no permitted LLM provider is ready.")
             for status in router.statuses():
@@ -461,7 +472,14 @@ def run(
     )
     router = None
     if not no_llm:
-        router = LLMRouter(settings, notify=_announce_provider, on_wait=_announce_wait)
+        router = _make_router(settings)
+        if not router.ready() and _offer_setup(provider, output_json):
+            settings = _settings(
+                model=model,
+                allow_cloud=allow_cloud or None,
+                redact=False if no_redact else None,
+            )
+            router = _make_router(settings)
         if not router.ready():
             err.print(
                 "[yellow]No LLM provider is ready, so only the extracted facts are "
@@ -545,6 +563,19 @@ def setup(
 
       opspilot setup --provider openai --yes     # key from OPENAI_API_KEY
     """
+    _setup_flow(provider, model, base_url, no_test=no_test, yes=yes)
+
+
+def _setup_flow(
+    provider: str | None,
+    model: str | None,
+    base_url: str | None,
+    *,
+    no_test: bool = False,
+    yes: bool = False,
+    inline: bool = False,
+) -> None:
+    """The 'opspilot setup' dialogue; ``inline`` when offered from another command."""
     config_file = user_config_file()
     base = _settings()
 
@@ -692,10 +723,37 @@ def setup(
     except OSError as e:
         raise _fail(f"Could not write {config_file}: {e}") from e
     out.print(f"Saved to {escape(str(config_file))}")
-    out.print(
-        "Try it: [bold]opspilot run -- <your build or test command>[/bold] "
-        "(or 'opspilot doctor' to re-check the connection)."
-    )
+    if not inline:
+        out.print(
+            "Try it: [bold]opspilot run -- <your build or test command>[/bold] "
+            "(or 'opspilot doctor' to re-check the connection)."
+        )
+
+
+def _interactive() -> bool:
+    """True when a person is at the terminal (prompts are safe to show)."""
+    return all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
+
+
+def _offer_setup(explicit_provider: str | None, output_json: bool) -> bool:
+    """
+    When no model is ready, offer to connect one now. Only for a person at a
+    terminal who did not name a provider; never in scripts, pipes, CI or --json.
+    Returns True when a provider was set up and saved.
+    """
+    if explicit_provider or output_json or not _interactive():
+        return False
+    if not typer.confirm(
+        "No model is connected. Set one up now (takes about a minute)?",
+        default=True,
+        err=True,
+    ):
+        return False
+    try:
+        _setup_flow(None, None, None, inline=True)
+    except typer.Exit as e:
+        return e.exit_code == 0
+    return True
 
 
 def _ollama_has(installed: list[str], wanted: str | None) -> bool:

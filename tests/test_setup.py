@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -192,3 +193,67 @@ def test_config_file_is_owner_only(tmp_path) -> None:
     path = tmp_path / "config.env"
     update_config_file(path, {"OPENAI_API_KEY": "k"})
     assert (path.stat().st_mode & 0o777) == 0o600
+
+
+# --- first-run offer from analyze / run ----------------------------------------------
+
+
+def analysis_reply() -> FakeResponse:
+    content = json.dumps({"summary": "s", "hypotheses": []})
+    return FakeResponse(200, {"choices": [{"message": {"content": content}}]})
+
+
+def test_analyze_offers_setup_when_nothing_is_connected(env, monkeypatch) -> None:
+    config, session = env
+    monkeypatch.setattr("opspilot.cli._interactive", lambda: True)
+    session.get_routes["api.groq.com/openai/v1/models"] = FakeResponse(
+        200, {"data": [{"id": "llama-3.3-70b-versatile"}]}
+    )
+    session.queue += [chat_ok(), analysis_reply()]
+    result = run(
+        "analyze", "--error", "ERROR boom", "--no-fix", input="y\ngroq\ngsk-key\n\n"
+    )
+    assert result.exit_code == 0, result.output
+    assert "No model is connected" in result.stderr
+    assert "OPSPILOT_PROVIDER=groq" in config.read_text("utf-8")
+    assert "Using LLM: groq" in result.stderr
+    assert len(session.posts) == 2  # setup test request + the analysis
+
+
+def test_declining_the_offer_keeps_the_old_behaviour(env, monkeypatch) -> None:
+    config, _ = env
+    monkeypatch.setattr("opspilot.cli._interactive", lambda: True)
+    result = run("analyze", "--error", "ERROR boom", input="n\n")
+    assert result.exit_code == 2
+    assert "no permitted LLM provider is ready" in result.stderr
+    assert not config.exists()
+
+
+def test_no_offer_in_scripts_json_or_with_explicit_provider(env, monkeypatch) -> None:
+    config, _ = env
+    # not a terminal (CliRunner default)
+    result = run("analyze", "--error", "ERROR boom")
+    assert result.exit_code == 2 and "No model is connected" not in result.stderr
+    monkeypatch.setattr("opspilot.cli._interactive", lambda: True)
+    for args in (("--json",), ("--provider", "ollama")):
+        result = run("analyze", "--error", "ERROR boom", *args)
+        assert result.exit_code == 2, args
+        assert "No model is connected" not in result.stderr, args
+    assert not config.exists()
+
+
+def test_run_offers_setup_after_the_command_fails(env, monkeypatch) -> None:
+    config, session = env
+    monkeypatch.setattr("opspilot.cli._interactive", lambda: True)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    session.get_routes["api.openai.com/v1/models"] = FakeResponse(
+        200, {"data": [{"id": "gpt-5-mini"}]}
+    )
+    session.queue += [chat_ok(), analysis_reply()]
+    cmd = [sys.executable, "-c", "import sys; print('ERROR boom'); sys.exit(3)"]
+    # accept the offer, take the default (provider with a key), reuse the key,
+    # accept the recommended model
+    result = run("run", "--no-fix", "--", *cmd, input="y\n\ny\n\n")
+    assert result.exit_code == 3, result.output
+    assert "OPSPILOT_PROVIDER=openai" in config.read_text("utf-8")
+    assert "Using LLM: openai" in result.stderr
