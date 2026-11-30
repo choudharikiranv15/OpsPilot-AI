@@ -27,6 +27,7 @@ A substantial rework based on an end-to-end audit. Focus: correctness, privacy, 
 - Diagnosis hypotheses must cite facts; citations are validated, and unsupported hypotheses are labelled as guesses.
 - Dry-run patches only for files the evidence points to. The model returns find/replace edits; OpsPilot matches them against the real file (tolerating indentation and copied line numbers), builds the unified diff itself, and checks it with `git apply --check`. In our tests this raised the share of patches that apply from 0/5 to 5/5 (3/5 actually fix the problem).
 - `opspilot doctor` shows configuration and provider readiness.
+- `opspilot run -- <command>` runs a build or test command with live output and, only if it fails, analyses that output; it exits with the command's exit code.
 - `--provider`, `--model`, `--allow-cloud`, `--no-llm`, `--no-fix`, `--no-redact`; `--log-source` is repeatable.
 - Redaction of likely secrets and emails before any text is sent to a model.
 - Anthropic provider support.

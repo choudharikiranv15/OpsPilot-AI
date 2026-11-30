@@ -48,7 +48,15 @@ OpsPilot never downloads models for you. If the configured model is missing, it 
 
 ## Use it
 
-Run OpsPilot from your project directory and give it the failure:
+The simplest way: put `opspilot run --` in front of any build or test command. The command runs as usual with its output shown live; if it fails, OpsPilot analyses the output. It exits with the command's own exit code, so it works in scripts and CI too.
+
+```bash
+opspilot run -- npm run build
+opspilot run -- pytest -x
+opspilot run --no-llm -- go build ./...     # facts only
+```
+
+Or give `opspilot analyze` the failure directly, from your project directory:
 
 ```bash
 # Pipe a failing build or test run
@@ -123,7 +131,7 @@ On a real TypeScript project with 140 compiler errors, the facts lead with `140 
 
 "Model confidence" is the model's own estimate, not a measured probability. `--verbose` shows every extracted fact.
 
-Exit codes: `0` success, `1` error (bad log source, LLM failure, ...), `2` usage or setup problem (no ready provider, invalid options).
+Exit codes for `analyze`: `0` success, `1` error (bad log source, LLM failure, ...), `2` usage or setup problem (no ready provider, invalid options). `opspilot run` exits with the wrapped command's exit code; if no LLM is ready it still shows the extracted facts.
 
 ## Privacy
 

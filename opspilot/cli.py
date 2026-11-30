@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import shutil
 import sys
 from pathlib import Path
 
@@ -32,7 +33,13 @@ from opspilot.llm import (
     small_model_hint,
 )
 from opspilot.pipeline import AnalyzeOptions, run_analysis
-from opspilot.proc import DEFAULT_MAX_BYTES, run_bounded, split_command, tail_bytes
+from opspilot.proc import (
+    DEFAULT_MAX_BYTES,
+    run_bounded,
+    run_streaming,
+    split_command,
+    tail_bytes,
+)
 from opspilot.render import render_json, render_terminal, save_report
 from opspilot.settings import get_settings, user_config_file
 
@@ -190,6 +197,16 @@ def _execute(
         ),
         suggest_fixes=not no_fix,
     )
+    _analyze_and_render(options, router, output_json, output_file, verbose)
+
+
+def _analyze_and_render(
+    options: AnalyzeOptions,
+    router: LLMRouter | None,
+    output_json: bool,
+    output_file: str | None,
+    verbose: bool,
+) -> None:
     try:
         with err.status("Analysing...", spinner="dots") as status:
             result = run_analysis(
@@ -328,6 +345,105 @@ def analyze(
         no_redact=no_redact,
         no_fix=no_fix,
     )
+
+
+@app.command(context_settings={"ignore_unknown_options": True})
+def run(
+    command: list[str] = typer.Argument(
+        ..., metavar="-- COMMAND [ARGS]...", help="The command to run, after --."
+    ),
+    no_llm: bool = typer.Option(
+        False, "--no-llm", help="On failure, only extract facts; do not call any LLM."
+    ),
+    provider: str = typer.Option(
+        None, "--provider", help="LLM provider (see analyze)."
+    ),
+    model: str = typer.Option(None, "--model", help="Model for the provider."),
+    allow_cloud: bool = typer.Option(
+        False, "--allow-cloud", help="Allow fallback to cloud providers with keys."
+    ),
+    no_redact: bool = typer.Option(
+        False, "--no-redact", help="Do not mask likely secrets sent to the LLM."
+    ),
+    no_fix: bool = typer.Option(False, "--no-fix", help="Do not propose patches."),
+    output_file: str = typer.Option(
+        None, "--output", "-o", help="Also save a report (.md, .json, or text)."
+    ),
+    output_json: bool = typer.Option(
+        False,
+        "--json",
+        help="Print the analysis as JSON on stdout (command output goes to stderr).",
+    ),
+    verbose: bool = typer.Option(
+        False, "--verbose", "-v", help="Show all extracted facts."
+    ),
+    debug: bool = typer.Option(False, "--debug", help="Debug logging to stderr."),
+) -> None:
+    """
+    Run a command; if it fails, analyse its output.
+
+    The command runs normally (no shell) with its output shown live. On
+    success nothing else happens. On failure OpsPilot analyses the output.
+    OpsPilot exits with the command's own exit code.
+
+    Examples:
+
+      opspilot run -- npm run build
+
+      opspilot run -- pytest -x
+
+      opspilot run --no-llm -- go build ./...
+    """
+    _configure_logging(debug)
+    project_root = str(Path.cwd())
+    argv = list(command)
+    argv[0] = shutil.which(argv[0]) or argv[0]
+    sink = sys.stderr if output_json else sys.stdout
+
+    def write(text: str) -> None:
+        sink.write(text)
+        sink.flush()
+
+    try:
+        code, captured = run_streaming(argv, write=write, cwd=project_root)
+    except FileNotFoundError:
+        raise _fail(f"Command not found: {command[0]}", 127) from None
+    except KeyboardInterrupt:
+        raise typer.Exit(code=130) from None
+
+    if code == 0:
+        err.print("[dim]opspilot: the command succeeded; nothing to analyse.[/dim]")
+        return
+    exit_code = code if code > 0 else 128 - code  # negative = killed by signal
+    err.print(
+        f"[yellow]opspilot: the command exited with code {code}; "
+        "analysing its output...[/yellow]"
+    )
+
+    settings = get_settings(
+        provider=provider,
+        model=model,
+        allow_cloud=allow_cloud or None,
+        redact=False if no_redact else None,
+    )
+    router = None
+    if not no_llm:
+        router = LLMRouter(settings, notify=_announce_provider)
+        if not router.ready():
+            err.print(
+                "[yellow]No LLM provider is ready, so only the extracted facts are "
+                "shown. Run 'opspilot doctor' for details.[/yellow]"
+            )
+            router = None
+    options = AnalyzeOptions(
+        project_root=project_root,
+        use_llm=router is not None,
+        build_output=captured,
+        build_source="command output",
+        suggest_fixes=not no_fix,
+    )
+    _analyze_and_render(options, router, output_json, output_file, verbose)
+    raise typer.Exit(code=exit_code)
 
 
 @app.command(hidden=True, deprecated=True)

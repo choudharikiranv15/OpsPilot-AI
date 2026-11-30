@@ -348,7 +348,7 @@ def test_doctor_fails_when_nothing_is_ready(project, monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    "args", [["--help"], ["analyze", "--help"], ["doctor", "--help"]]
+    "args", [["--help"], ["analyze", "--help"], ["doctor", "--help"], ["run", "--help"]]
 )
 def test_help_renders(args) -> None:
     result = run(*args)
@@ -395,3 +395,65 @@ def test_doctor_suggests_larger_model_for_small_models(project, fake_llm) -> Non
     assert "small model" not in result.stdout
     result = run("doctor", "--model", "llama3.2")
     assert "small model" in result.stdout
+
+
+# --- opspilot run -- <command> ---------------------------------------------------
+
+FAILING = "import sys; print('Traceback (most recent call last):'); print(\"ModuleNotFoundError: No module named 'redis'\"); sys.exit(3)"
+
+
+def test_run_success_does_not_analyse(project, fake_llm) -> None:
+    result = run("run", "--", sys.executable, "-c", "print('all good')")
+    assert result.exit_code == 0, result.output
+    assert "all good" in result.stdout
+    assert "Observed facts" not in result.stdout
+    assert fake_llm.posts == []
+
+
+def test_run_failure_analyses_and_keeps_exit_code(project, fake_llm) -> None:
+    fake_llm.queue += [ollama_reply(diagnosis_reply()), ollama_reply({"edits": []})]
+    result = run("run", "--", sys.executable, "-c", FAILING)
+    assert result.exit_code == 3
+    assert "No module named 'redis'" in result.stdout  # live output
+    assert "Diagnosis (AI-generated)" in result.stdout
+    assert len(fake_llm.posts) >= 1
+
+
+def test_run_no_llm_and_json_keeps_stdout_pure(project, fake_llm) -> None:
+    result = run("run", "--no-llm", "--json", "--", sys.executable, "-c", FAILING)
+    assert result.exit_code == 3
+    data = json.loads(result.stdout)  # command output went to stderr
+    assert data["inputs"][0] == "command output"
+    assert any("No module named" in f["text"] for f in data["facts"])
+    assert "Traceback" in result.stderr
+    assert fake_llm.posts == []
+
+
+def test_run_falls_back_to_facts_when_no_llm_is_ready(project, monkeypatch) -> None:
+    session = FakeSession(ollama_up=False)
+    monkeypatch.setattr("opspilot.llm.make_session", lambda: session)
+    result = run("run", "--", sys.executable, "-c", FAILING)
+    assert result.exit_code == 3
+    assert "only the extracted facts are shown" in result.stderr
+    assert "Observed facts" in result.stdout
+    assert session.posts == []
+
+
+def test_run_missing_command(project, fake_llm) -> None:
+    result = run("run", "--", "definitely-not-a-real-cmd-xyz")
+    assert result.exit_code == 127
+    assert "Command not found" in result.stderr
+
+
+def test_run_streaming_keeps_only_tail(tmp_path) -> None:
+    from opspilot.proc import run_streaming
+
+    seen: list[str] = []
+    code, tail = run_streaming(
+        [sys.executable, "-c", "print('x' * 5000); print('END')"],
+        write=seen.append,
+        max_bytes=100,
+    )
+    assert code == 0
+    assert "END" in tail and len(tail) <= 100
+    assert "".join(seen).count("x") == 5000  # everything was shown live

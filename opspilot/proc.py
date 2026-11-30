@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import codecs
 import os
 import shlex
 import shutil
 import subprocess
 import threading
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 DEFAULT_MAX_BYTES = 5 * 1024 * 1024
@@ -118,3 +119,40 @@ def _unquote(arg: str) -> str:
     if len(arg) >= 2 and arg[0] == arg[-1] and arg[0] in "\"'":
         return arg[1:-1]
     return arg
+
+
+def run_streaming(
+    cmd: list[str],
+    *,
+    write: Callable[[str], None],
+    cwd: str | None = None,
+    max_bytes: int = DEFAULT_MAX_BYTES,
+) -> tuple[int, str]:
+    """
+    Run ``cmd`` without a shell, passing its combined output to ``write`` as it
+    arrives, and return (exit code, last ``max_bytes`` of output).
+
+    stdin is inherited so interactive commands keep working. Ctrl+C stops the
+    command and re-raises KeyboardInterrupt.
+    """
+    process = subprocess.Popen(
+        cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+    )
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    kept: deque[bytes] = deque()
+    size = 0
+    try:
+        for chunk in iter(lambda: process.stdout.read1(64 * 1024), b""):
+            write(decoder.decode(chunk))
+            kept.append(chunk)
+            size += len(chunk)
+            while kept and size - len(kept[0]) >= max_bytes:
+                size -= len(kept.popleft())
+        write(decoder.decode(b"", final=True))
+        returncode = process.wait()
+    except KeyboardInterrupt:
+        process.terminate()
+        process.wait()
+        raise
+    tail = b"".join(kept)[-max_bytes:].decode("utf-8", errors="replace")
+    return returncode, tail
