@@ -198,3 +198,131 @@ def test_config_fact_prefers_names_over_paths_and_stays_bounded(tmp_path):
     assert len(fact.text) <= 300
     assert "VERY_LONG_VARIABLE_NAME_0" in fact.text
     assert fact.text.rstrip().endswith("more")
+
+
+# --- fixer: find/replace edits turned into real diffs ---------------------------
+
+
+def test_apply_edit_exact_and_unique():
+    from opspilot.agents.fixer import apply_edit
+
+    text = "a = 1\nb = 2\n"
+    assert apply_edit(text, "b = 2", "b = 3") == "a = 1\nb = 3\n"
+    assert apply_edit("x\nx\n", "x", "y") is None  # ambiguous
+    assert apply_edit(text, "c = 3", "c = 4") is None  # not found
+
+
+def test_apply_edit_tolerates_wrong_indentation():
+    from opspilot.agents.fixer import apply_edit
+
+    text = "def f(items):\n    return sum(i for i in itms)\n"
+    result = apply_edit(
+        text, "return sum(i for i in itms)", "return sum(i for i in items)"
+    )
+    assert result == "def f(items):\n    return sum(i for i in items)\n"
+    # Model copied with no indentation at all, as a whole line:
+    result = apply_edit(
+        text, "return sum(i for i in itms)\n", "return sum(i for i in items)\n"
+    )
+    assert "    return sum(i for i in items)" in result
+
+
+def _write(path, data: bytes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def _edit(**kw):
+    from opspilot.agents.fixer import _LLMEdit
+
+    return _LLMEdit(**kw)
+
+
+def test_generated_diff_applies_and_strips_copied_line_numbers(tmp_path):
+    import shutil
+
+    from opspilot.agents.fixer import _suggestion_for_file
+
+    _write(tmp_path / "app/util.py", b"def total(items):\n    return sum(itms)\n")
+    s = _suggestion_for_file(
+        tmp_path,
+        "app/util.py",
+        [
+            _edit(
+                file="app/util.py",
+                find="    2 |     return sum(itms)",
+                replace="    2 |     return sum(items)",
+            )
+        ],
+    )
+    assert s.diff.startswith("--- a/app/util.py\n+++ b/app/util.py\n@@")
+    assert "-    return sum(itms)\n+    return sum(items)\n" in s.diff
+    assert s.check == ("applies" if shutil.which("git") else "not_checked")
+
+
+def test_generated_diff_keeps_crlf_and_missing_final_newline(tmp_path):
+    import shutil
+
+    from opspilot.agents.fixer import _suggestion_for_file
+
+    _write(tmp_path / "a.txt", b"one\r\ntwo")
+    s = _suggestion_for_file(
+        tmp_path, "a.txt", [_edit(file="a.txt", find="two", replace="three")]
+    )
+    assert "-two\n\\ No newline at end of file\n" in s.diff
+    assert "+three\n\\ No newline at end of file\n" in s.diff
+    if shutil.which("git"):
+        assert s.check == "applies"
+
+
+def test_multiple_edits_to_one_file_become_one_diff(tmp_path):
+    from opspilot.agents.fixer import _suggestion_for_file
+
+    _write(tmp_path / "r.txt", b"flask==3.0.0\n")
+    s = _suggestion_for_file(
+        tmp_path,
+        "r.txt",
+        [
+            _edit(
+                file="r.txt", find="flask==3.0.0", replace="flask==3.0.0\nredis==5.0.1"
+            ),
+            _edit(file="r.txt", find="nonexistent", replace="x"),
+        ],
+    )
+    assert s.diff.count("--- a/r.txt") == 1
+    assert "+redis==5.0.1\n" in s.diff
+
+
+def test_unmatched_edits_are_kept_as_non_applying_sketch(tmp_path):
+    from opspilot.agents.fixer import _suggestion_for_file
+
+    _write(tmp_path / "r.txt", b"flask\n")
+    s = _suggestion_for_file(
+        tmp_path, "r.txt", [_edit(file="r.txt", find="django", replace="redis")]
+    )
+    assert s.check == "does_not_apply"
+    assert "could not find this text" in s.diff
+
+
+def test_no_op_edits_produce_no_suggestion(tmp_path):
+    from opspilot.agents.fixer import _suggestion_for_file
+
+    _write(tmp_path / "r.txt", b"flask\n")
+    assert (
+        _suggestion_for_file(
+            tmp_path, "r.txt", [_edit(file="r.txt", find="flask", replace="flask")]
+        )
+        is None
+    )
+
+
+def test_empty_find_appends_to_file(tmp_path):
+    from opspilot.agents.fixer import _suggestion_for_file
+
+    _write(tmp_path / "requirements.txt", b"flask==3.0.0")
+    s = _suggestion_for_file(
+        tmp_path,
+        "requirements.txt",
+        [_edit(file="requirements.txt", find="", replace="redis==5.0.1\n")],
+    )
+    assert "+redis==5.0.1\n" in s.diff

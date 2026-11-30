@@ -35,7 +35,7 @@ inputs -> facts (deterministic) -> diagnosis (LLM, must cite facts) -> dry-run p
 | `context/` | Bounded readers: local logs, `--log-source`, `.env` names, dependency manifests, Docker files, git |
 | `tools/` | Build-error parsing and log pattern statistics |
 | `agents/planner.py` | One structured diagnosis call; validates citations |
-| `agents/fixer.py` | Patches only for files the evidence points to; `git apply --check` |
+| `agents/fixer.py` | Patches only for files the evidence points to: the model returns find/replace edits, OpsPilot builds the diff and checks it with `git apply --check` |
 | `llm.py` | Providers, the local-first router (retries, deadline), structured output |
 | `redact.py` | Masks likely secrets in every prompt |
 | `settings.py` | Settings from flags, `OPSPILOT_*` and `~/.config/opspilot/config.env` |
@@ -70,7 +70,14 @@ Results from 2026-11-23 (local Ollama, Windows laptop, CPU):
 | `llama3.2` (3B) | 12/12 | 12/12 | 9/12 | ~8 s |
 | `llama3` (8B) | 12/12 | 12/12 | 10-11/12 | ~18 s |
 
-Twelve cases make this a regression check, not a benchmark. Run it before and after changing prompts or evidence extraction.
+`--fixes` evaluates proposed patches on five small broken projects (Python, JavaScript, TypeScript): does a patch apply, and does the patched file contain a correct fix? With `llama3`, on 2026-11-30:
+
+| Fixer | Patch applies | Patch fixes it |
+|---|---|---|
+| Model writes unified diffs (before) | 0/5 | 0/5 |
+| Model writes find/replace edits; OpsPilot builds the diff (now) | 5/5 | 3/5 |
+
+These sets are small: they are regression checks, not benchmarks. Run them before and after changing prompts, evidence extraction or the fixer.
 
 ## Releasing
 

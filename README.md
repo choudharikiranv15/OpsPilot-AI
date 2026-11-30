@@ -11,7 +11,7 @@ You point it at a failure (build output, a stack trace, or log files), and OpsPi
 
 1. **Extracts facts deterministically** (no AI): error lines, grouped compiler errors with counts and locations, stack frames in your code, environment variables your code uses but your `.env` doesn't define, and optionally recent commits. Each fact gets an ID (`F1`, `F2`, ...).
 2. **Asks a local LLM** (via [Ollama](https://ollama.com)) for up to three root-cause hypotheses. Each one **must cite the facts it relies on**. Citations are checked, and a hypothesis that cites nothing is marked as a guess.
-3. **Optionally proposes dry-run patches** for files the evidence points to, and checks each one with `git apply --check`. **OpsPilot never modifies your files.**
+3. **Optionally proposes dry-run patches** for files the evidence points to. The model describes the change; OpsPilot matches it against your real file, builds the diff itself, and checks it with `git apply --check`. **OpsPilot never modifies your files.**
 
 > **Status: alpha.** See [CHANGELOG.md](CHANGELOG.md).
 
@@ -119,7 +119,7 @@ On a real TypeScript project with 140 compiler errors, the facts lead with `140 
 | **Observed facts** | Deterministic parsing | Exactly what is in your inputs |
 | **Diagnosis** | The LLM | A hypothesis. Check the cited facts. "Cites no extracted fact" means it is a guess. |
 | **Suggested next checks** | The LLM | Read-only checks to confirm the cause. Review before running. |
-| **Dry-run patches** | The LLM, then checked | Shown only if `git apply --check` passes; patches that don't apply are hidden unless you use `--verbose`. "Applies" doesn't mean "correct". |
+| **Dry-run patches** | The LLM, then checked | A patch that "applies cleanly" matches your current file, but that doesn't make it correct: in our tests with `llama3`, 5/5 patches applied and 3/5 actually fixed the problem. Review before applying. If the model's change can't be matched to your file, it is hidden unless you use `--verbose`. |
 
 "Model confidence" is the model's own estimate, not a measured probability. `--verbose` shows every extracted fact.
 
@@ -176,7 +176,7 @@ Start with `opspilot doctor`: it shows the configuration and why each provider i
 
 ## Limitations
 
-- Diagnosis quality depends on the model; local models make mistakes, and suggested patches rarely apply as-is.
+- Diagnosis and patch quality depend on the model; local models make mistakes, so review every patch before applying it.
 - Log parsing is heuristic and tuned for common formats (Python, Node/TypeScript, JVM, Go, Rust, mypy, nginx-style access logs).
 - Remote log sources (S3, Kubernetes, CloudWatch) are lightly tested against real services.
 

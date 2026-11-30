@@ -26,13 +26,12 @@ APP_MAIN = (
     "    order = cache.get(key)\n"
     "    return order\n"
 )
-VALID_DIFF = (
-    "--- a/app/main.py\n"
-    "+++ b/app/main.py\n"
-    "@@ -5 +5 @@\n"
-    '-cache = redis.Redis.from_url(os.environ["REDIS_URL"])\n'
-    '+cache = redis.Redis.from_url(os.environ["REDIS_URL"], socket_timeout=5)\n'
-)
+TIMEOUT_EDIT = {
+    "file": "app/main.py",
+    "find": 'cache = redis.Redis.from_url(os.environ["REDIS_URL"])',
+    "replace": 'cache = redis.Redis.from_url(os.environ["REDIS_URL"], socket_timeout=5)',
+    "rationale": "add a socket timeout",
+}
 
 
 @pytest.fixture
@@ -138,9 +137,9 @@ def test_suggestions_are_limited_to_real_project_files_and_checked(
     project, fake_llm
 ) -> None:
     fixes = {
-        "suggestions": [
-            {"file": "app/main.py", "diff": VALID_DIFF, "rationale": "add timeout"},
-            {"file": "app/config/redis.py", "diff": "--- a\n+++ b\n", "rationale": "x"},
+        "edits": [
+            TIMEOUT_EDIT,
+            {"file": "app/config/redis.py", "find": "a", "replace": "b"},
         ]
     }
     fake_llm.queue += [ollama_reply(diagnosis_reply()), ollama_reply(fixes)]
@@ -148,8 +147,12 @@ def test_suggestions_are_limited_to_real_project_files_and_checked(
     assert result.exit_code == 0, result.output
     data = json.loads(result.stdout)
     assert [s["file"] for s in data["suggestions"]] == ["app/main.py"]
+    suggestion = data["suggestions"][0]
     expected = "applies" if _git_available() else "not_checked"
-    assert data["suggestions"][0]["check"] == expected
+    assert suggestion["check"] == expected
+    # OpsPilot builds the diff itself from the real file.
+    assert suggestion["diff"].startswith("--- a/app/main.py\n+++ b/app/main.py\n@@")
+    assert "+cache = redis.Redis.from_url(" in suggestion["diff"]
     assert any("discarded" in w for w in data["warnings"])
     # Dry run: the project file is unchanged.
     assert (project / "app" / "main.py").read_bytes() == APP_MAIN.encode()
@@ -366,14 +369,7 @@ def _git_available() -> bool:
 
 
 def test_non_applying_patches_are_hidden_unless_verbose(project, fake_llm) -> None:
-    bad = {
-        "suggestions": [
-            {
-                "file": "app/main.py",
-                "diff": "--- a/app/main.py\n+++ b/app/main.py\n@@ -1 +1 @@\n-nope\n+x\n",
-            }
-        ]
-    }
+    bad = {"edits": [{"file": "app/main.py", "find": "nope", "replace": "x"}]}
     fake_llm.queue += [ollama_reply(diagnosis_reply()), ollama_reply(bad)]
     result = run("analyze")
     assert "did not apply to your files and are hidden" in result.stdout
