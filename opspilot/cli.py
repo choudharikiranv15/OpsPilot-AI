@@ -15,6 +15,7 @@ from pathlib import Path
 import typer
 from rich.console import Console
 from rich.markup import escape
+from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 
 if sys.platform == "win32":  # make Unicode output safe on legacy Windows consoles
     for _stream in (sys.stdout, sys.stderr):
@@ -207,11 +208,23 @@ def _analyze_and_render(
     output_file: str | None,
     verbose: bool,
 ) -> None:
+    progress = Progress(
+        SpinnerColumn(),
+        TextColumn("{task.description}"),
+        TimeElapsedColumn(),
+        console=err,
+        transient=True,
+    )
     try:
-        with err.status("Analysing...", spinner="dots") as status:
-            result = run_analysis(
-                options, router, progress=lambda msg: status.update(f"{msg}...")
-            )
+        with progress:
+            task = progress.add_task("Analysing...", total=None)
+
+            def update(msg: str) -> None:
+                if msg.startswith("Diagnosing") or msg.startswith("Proposing"):
+                    msg += " (local models can take a minute)"
+                progress.update(task, description=f"{msg}...")
+
+            result = run_analysis(options, router, progress=update)
     except LogSourceError as e:
         raise _fail(f"Log source error: {e}") from e
     except LLMError as e:
