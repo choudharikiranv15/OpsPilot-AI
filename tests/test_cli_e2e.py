@@ -223,7 +223,7 @@ def test_no_cloud_fallback_without_opt_in(project, monkeypatch) -> None:
     result = run("analyze")
     assert result.exit_code == 2
     assert session.posts == []
-    assert "local-only mode" in result.stderr
+    assert "Found API keys for: gemini" in result.stderr
 
 
 def test_explicit_cloud_provider_is_announced_before_sending(
@@ -239,10 +239,29 @@ def test_explicit_cloud_provider_is_announced_before_sending(
     }
     from tests.test_llm import FakeResponse
 
+    session.get_routes["/v1beta/models?pageSize"] = FakeResponse(
+        200,
+        {
+            "models": [
+                {
+                    "name": "models/gemini-2.5-flash",
+                    "supportedGenerationMethods": ["generateContent"],
+                },
+                {
+                    "name": "models/gemini-3.0-flash",
+                    "supportedGenerationMethods": ["generateContent"],
+                },
+                {
+                    "name": "models/text-embedding-004",
+                    "supportedGenerationMethods": ["embedContent"],
+                },
+            ]
+        },
+    )
     session.queue += [FakeResponse(200, gemini), FakeResponse(200, gemini)]
     result = run("analyze", "--provider", "gemini", "--no-fix")
     assert result.exit_code == 0, result.output
-    assert "Using LLM: gemini" in result.stderr
+    assert "Using LLM: gemini (gemini-3.0-flash, cloud)" in result.stderr
     assert "cloud" in result.stdout
 
 
@@ -337,7 +356,7 @@ def test_reports_are_written(project, fake_llm, name) -> None:
 def test_doctor_reports_ready_local_provider(project, fake_llm) -> None:
     result = run("doctor")
     assert result.exit_code == 0, result.output
-    assert "ollama (llama3, local): ready, will be used" in result.stdout
+    assert "ollama (llama3, local): ready" in result.stdout
 
 
 def test_doctor_fails_when_nothing_is_ready(project, monkeypatch) -> None:

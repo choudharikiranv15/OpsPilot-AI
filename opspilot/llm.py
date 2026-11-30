@@ -36,6 +36,7 @@ from opspilot.exceptions import (
     LLMResponseError,
     LLMTimeoutError,
 )
+from opspilot.providers import CATALOG, ProviderInfo, choose_model
 from opspilot.redact import redact
 from opspilot.settings import CLOUD_PROVIDERS, OpsPilotSettings
 
@@ -43,7 +44,6 @@ log = logging.getLogger("opspilot.llm")
 
 MAX_OUTPUT_TOKENS = 2048
 TEMPERATURE = 0.2
-PROJECT_URL = "https://github.com/choudharikiranv15/OpsPilot-AI"
 
 
 class Deadline:
@@ -137,6 +137,63 @@ class Provider:
         if not isinstance(data, dict):
             raise LLMResponseError(self.name, "unexpected response shape")
         return data
+
+    def _get(self, url: str, *, headers: dict[str, str], timeout: float = 15) -> Any:
+        """GET JSON (used to list models; costs no tokens)."""
+        try:
+            response = self.session.get(url, headers=headers, timeout=timeout)
+        except requests.RequestException as e:
+            raise LLMResponseError(
+                self.name, f"connection failed: {e.__class__.__name__}", retryable=True
+            ) from e
+        if response.status_code in (401, 403):
+            raise LLMConfigError(
+                f"{self.name} rejected the API key (HTTP {response.status_code})",
+                _error_message(response),
+            )
+        if response.status_code >= 400:
+            raise LLMResponseError(
+                self.name, f"HTTP {response.status_code}: {_error_message(response)}"
+            )
+        try:
+            return response.json()
+        except ValueError:
+            raise LLMResponseError(self.name, "response was not JSON") from None
+
+    def list_models(self) -> list[str]:
+        """Model IDs the provider currently offers (empty if unsupported)."""
+        return []
+
+    def verify(self) -> tuple[bool, str]:
+        """Check that the provider is usable right now, without spending tokens."""
+        status = self.status()
+        if not status.ready or not self.is_cloud:
+            return status.ready, status.detail
+        try:
+            models = self.list_models()
+        except LLMError as e:
+            return False, str(e)
+        if models and self.model and self.model not in models:
+            return False, (
+                f"model '{self.model}' is not offered by {self.name}; "
+                f"run 'opspilot setup' or set OPSPILOT_MODEL"
+            )
+        return True, f"API key works; model {self.model}"
+
+    def _auto_model(self, prefs: tuple[str, ...]) -> tuple[bool, str]:
+        """Pick a model from the live list when none is configured."""
+        try:
+            models = self.list_models()
+        except LLMError as e:
+            return False, str(e)
+        choice = choose_model(models, prefs)
+        if not choice:
+            return False, (
+                f"could not choose a model automatically; set OPSPILOT_MODEL "
+                f"(available: {', '.join(models[:8]) or 'none'})"
+            )
+        self.model = choice
+        return True, f"API key configured; model chosen automatically: {choice}"
 
 
 def _error_message(response: requests.Response) -> str:
@@ -240,23 +297,37 @@ def _ollama_has_model(installed: list[str], wanted: str) -> bool:
 
 class GeminiProvider(Provider):
     name = "gemini"
+    info = CATALOG["gemini"]
+    api = "https://generativelanguage.googleapis.com/v1beta"
+
+    def _headers(self) -> dict[str, str]:
+        key = self.settings.api_key(self.name)
+        return {
+            "x-goog-api-key": key.get_secret_value() if key else "",
+            "Content-Type": "application/json",
+        }
 
     def _check(self) -> tuple[bool, str]:
-        if not self.settings.google_api_key:
-            return False, "GOOGLE_API_KEY is not set."
+        if not self.settings.api_key(self.name):
+            return False, _missing_key_detail(self.info)
+        if not self.model:
+            return self._auto_model(self.info.model_prefs)
         return True, "API key configured"
 
+    def list_models(self) -> list[str]:
+        data = self._get(f"{self.api}/models?pageSize=200", headers=self._headers())
+        return [
+            str(m.get("name", "")).removeprefix("models/")
+            for m in (data.get("models") or [])
+            if "generateContent" in (m.get("supportedGenerationMethods") or [])
+        ]
+
     def complete(self, system: str, user: str, timeout: float) -> str:
-        key = self.settings.google_api_key
-        if not key:
-            raise LLMConfigError("GOOGLE_API_KEY is not set")
+        if not self.settings.api_key(self.name):
+            raise LLMConfigError(_missing_key_detail(self.info))
         data = self._post(
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{self.model}:generateContent",
-            headers={
-                "x-goog-api-key": key.get_secret_value(),
-                "Content-Type": "application/json",
-            },
+            f"{self.api}/models/{self.model}:generateContent",
+            headers=self._headers(),
             payload={
                 "systemInstruction": {"parts": [{"text": system}]},
                 "contents": [{"role": "user", "parts": [{"text": user}]}],
@@ -278,70 +349,37 @@ class GeminiProvider(Provider):
         return text
 
 
-class OpenRouterProvider(Provider):
-    name = "openrouter"
-
-    def _check(self) -> tuple[bool, str]:
-        if not self.settings.openrouter_api_key:
-            return False, "OPENROUTER_API_KEY is not set."
-        if not self.model:
-            return False, (
-                "No OpenRouter model configured. Set OPSPILOT_OPENROUTER_MODEL "
-                "(see https://openrouter.ai/models)."
-            )
-        return True, "API key configured"
-
-    def complete(self, system: str, user: str, timeout: float) -> str:
-        key = self.settings.openrouter_api_key
-        if not key or not self.model:
-            raise LLMConfigError("OpenRouter is not configured")
-        data = self._post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {key.get_secret_value()}",
-                "Content-Type": "application/json",
-                "HTTP-Referer": PROJECT_URL,
-                "X-Title": "OpsPilot",
-            },
-            payload={
-                "model": self.model,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-                "temperature": TEMPERATURE,
-                "max_tokens": MAX_OUTPUT_TOKENS,
-            },
-            timeout=timeout,
-        )
-        try:
-            text = data["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError):
-            raise LLMResponseError(self.name, "no choices in response") from None
-        if not isinstance(text, str) or not text.strip():
-            raise LLMResponseError(self.name, "empty response")
-        return text
-
-
 class AnthropicProvider(Provider):
     name = "anthropic"
+    info = CATALOG["anthropic"]
+
+    def _headers(self) -> dict[str, str]:
+        key = self.settings.api_key(self.name)
+        return {
+            "x-api-key": key.get_secret_value() if key else "",
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+        }
 
     def _check(self) -> tuple[bool, str]:
-        if not self.settings.anthropic_api_key:
-            return False, "ANTHROPIC_API_KEY is not set."
+        if not self.settings.api_key(self.name):
+            return False, _missing_key_detail(self.info)
+        if not self.model:
+            return self._auto_model(self.info.model_prefs)
         return True, "API key configured"
 
+    def list_models(self) -> list[str]:
+        data = self._get(
+            "https://api.anthropic.com/v1/models?limit=100", headers=self._headers()
+        )
+        return [m["id"] for m in (data.get("data") or []) if m.get("id")]
+
     def complete(self, system: str, user: str, timeout: float) -> str:
-        key = self.settings.anthropic_api_key
-        if not key:
-            raise LLMConfigError("ANTHROPIC_API_KEY is not set")
+        if not self.settings.api_key(self.name):
+            raise LLMConfigError(_missing_key_detail(self.info))
         data = self._post(
             "https://api.anthropic.com/v1/messages",
-            headers={
-                "x-api-key": key.get_secret_value(),
-                "anthropic-version": "2023-06-01",
-                "Content-Type": "application/json",
-            },
+            headers=self._headers(),
             payload={
                 "model": self.model,
                 "max_tokens": MAX_OUTPUT_TOKENS,
@@ -361,12 +399,136 @@ class AnthropicProvider(Provider):
         return text
 
 
+# Errors that mean "this model/endpoint does not accept an optional parameter";
+# the request is then retried once with only the required fields.
+_UNSUPPORTED_PARAM = re.compile(
+    r"temperature|max_tokens|max_completion_tokens|response_format|json_object|"
+    r"unsupported|not support",
+    re.I,
+)
+
+
+class OpenAICompatProvider(Provider):
+    """Any provider speaking the OpenAI chat completions API (see providers.py)."""
+
+    info: ProviderInfo
+
+    @property
+    def base_url(self) -> str:
+        if self.name == "custom":
+            return (self.settings.custom_base_url or "").rstrip("/")
+        return (self.info.base_url or "").rstrip("/")
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json", **self.info.extra_headers}
+        key = self.settings.api_key(self.name)
+        if key:
+            headers["Authorization"] = f"Bearer {key.get_secret_value()}"
+        return headers
+
+    def _check(self) -> tuple[bool, str]:
+        if self.name == "custom":
+            if not self.base_url:
+                return False, (
+                    "Set OPSPILOT_CUSTOM_BASE_URL to your OpenAI-compatible endpoint "
+                    "(ending in /v1), or run 'opspilot setup'."
+                )
+        elif not self.settings.api_key(self.name):
+            return False, _missing_key_detail(self.info)
+        if not self.model:
+            return self._auto_model(self.info.model_prefs)
+        return True, "API key configured" if self.name != "custom" else self.base_url
+
+    def list_models(self) -> list[str]:
+        data = self._get(f"{self.base_url}/models", headers=self._headers())
+        items = data.get("data", []) if isinstance(data, dict) else data
+        return [
+            str(m["id"]) for m in (items or []) if isinstance(m, dict) and m.get("id")
+        ]
+
+    def _payload(self, system: str, user: str, minimal: bool) -> dict:
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        }
+        if minimal:
+            return payload
+        if self.name != "openai":
+            # OpenAI's newer models only accept their default temperature and
+            # count reasoning in the token limit, so neither is sent to them.
+            payload["temperature"] = TEMPERATURE
+            payload["max_tokens"] = MAX_OUTPUT_TOKENS
+        if self.name not in ("openrouter", "custom"):
+            payload["response_format"] = {"type": "json_object"}
+        return payload
+
+    def complete(self, system: str, user: str, timeout: float) -> str:
+        if self.name != "custom" and not self.settings.api_key(self.name):
+            raise LLMConfigError(_missing_key_detail(self.info))
+        url = f"{self.base_url}/chat/completions"
+        try:
+            data = self._post(
+                url,
+                headers=self._headers(),
+                payload=self._payload(system, user, minimal=False),
+                timeout=timeout,
+            )
+        except LLMResponseError as e:
+            if e.retryable or not _UNSUPPORTED_PARAM.search(e.reason):
+                raise
+            log.debug("%s rejected optional parameters (%s); retrying", self.name, e)
+            data = self._post(
+                url,
+                headers=self._headers(),
+                payload=self._payload(system, user, minimal=True),
+                timeout=timeout,
+            )
+        try:
+            text = data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            raise LLMResponseError(self.name, "no choices in response") from None
+        if not isinstance(text, str) or not text.strip():
+            raise LLMResponseError(self.name, "empty response")
+        return text
+
+
+def _missing_key_detail(info: ProviderInfo) -> str:
+    where = f" Get one at {info.key_url}." if info.key_url else ""
+    return f"{info.key_env[0]} is not set.{where} Or run 'opspilot setup'."
+
+
+def _provider_class(info: ProviderInfo) -> type[Provider]:
+    if info.kind == "ollama":
+        return OllamaProvider
+    if info.kind == "gemini":
+        return GeminiProvider
+    if info.kind == "anthropic":
+        return AnthropicProvider
+    return type(
+        f"{info.name.title()}Provider",
+        (OpenAICompatProvider,),
+        {"name": info.name, "info": info},
+    )
+
+
 PROVIDERS: dict[str, type[Provider]] = {
-    "ollama": OllamaProvider,
-    "gemini": GeminiProvider,
-    "openrouter": OpenRouterProvider,
-    "anthropic": AnthropicProvider,
+    name: _provider_class(info) for name, info in CATALOG.items()
 }
+
+
+def providers_with_keys(settings: OpsPilotSettings) -> list[str]:
+    """Cloud providers that have an API key (or base URL, for custom) configured."""
+    found = []
+    for name in CLOUD_PROVIDERS:
+        if name == "custom":
+            if settings.custom_base_url:
+                found.append(name)
+        elif settings.api_key(name):
+            found.append(name)
+    return found
 
 
 def permitted_provider_names(settings: OpsPilotSettings) -> list[str]:
@@ -375,12 +537,7 @@ def permitted_provider_names(settings: OpsPilotSettings) -> list[str]:
         return [settings.provider]
     names = ["ollama"]
     if settings.allow_cloud:
-        keys = {
-            "gemini": settings.google_api_key,
-            "openrouter": settings.openrouter_api_key,
-            "anthropic": settings.anthropic_api_key,
-        }
-        names += [n for n in CLOUD_PROVIDERS if keys[n]]
+        names += providers_with_keys(settings)
     return names
 
 
@@ -422,12 +579,19 @@ class LLMRouter:
 
     def unavailable_hint(self) -> str:
         if self.settings.provider == "auto" and not self.settings.allow_cloud:
+            keyed = providers_with_keys(self.settings)
+            if keyed:
+                return (
+                    f"Found API keys for: {', '.join(keyed)}. Use one with "
+                    f"--provider {keyed[0]}, or run 'opspilot setup' to make it "
+                    "your default."
+                )
             return (
-                "OpsPilot runs in local-only mode by default. Start Ollama and "
-                "pull the model, or opt in to a cloud provider (for example "
-                "--provider gemini). Run 'opspilot doctor' for details."
+                "No model is configured. Run 'opspilot setup' to connect a cloud "
+                "provider (OpenAI, Anthropic, Gemini, Groq, OpenRouter, ...) or "
+                "start Ollama for a local model."
             )
-        return "Run 'opspilot doctor' for details."
+        return "Run 'opspilot doctor' or 'opspilot setup' for details."
 
     def complete(self, system: str, user: str) -> str:
         """Return raw model text from the first permitted provider that answers.

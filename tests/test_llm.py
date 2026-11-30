@@ -68,12 +68,21 @@ class FakeSession:
         self.tags = tags if tags is not None else ["llama3:latest"]
         self.ollama_up = ollama_up
         self.posts: list[dict] = []
+        self.gets: list[dict] = []
         self.queue: list[Any] = []
+        # URL substring -> response for non-Ollama GETs (model listings).
+        self.get_routes: dict[str, FakeResponse] = {}
 
-    def get(self, url: str, timeout: float = 0) -> FakeResponse:
-        if not self.ollama_up:
-            raise requests.ConnectionError("refused")
-        return FakeResponse(200, {"models": [{"name": t} for t in self.tags]})
+    def get(self, url: str, headers=None, timeout: float = 0) -> FakeResponse:
+        if "/api/tags" in url:
+            if not self.ollama_up:
+                raise requests.ConnectionError("refused")
+            return FakeResponse(200, {"models": [{"name": t} for t in self.tags]})
+        self.gets.append({"url": url, "headers": headers})
+        for fragment, response in self.get_routes.items():
+            if fragment in url:
+                return response
+        return FakeResponse(404, {"error": {"message": "not found"}})
 
     def post(
         self, url: str, headers=None, json=None, timeout: float = 0
@@ -118,7 +127,8 @@ def test_no_cloud_request_when_ollama_down_and_cloud_not_opted_in() -> None:
     with pytest.raises(LLMProviderUnavailableError) as exc:
         router.complete("sys", "user")
     assert session.posts == []
-    assert "local-only mode" in str(exc.value)
+    assert "Found API keys for: gemini, openrouter" in str(exc.value)
+    assert "--provider gemini" in str(exc.value)
 
 
 def test_notify_reports_provider_before_sending() -> None:
@@ -182,7 +192,10 @@ def test_gemini_request_and_parse() -> None:
         FakeResponse(200, {"candidates": [{"content": {"parts": [{"text": "{}"}]}}]})
     )
     router = LLMRouter(
-        make_settings(provider="gemini", google_api_key="secret"), session=session
+        make_settings(
+            provider="gemini", google_api_key="secret", gemini_model="gemini-x"
+        ),
+        session=session,
     )
     assert router.complete("S", "U") == "{}"
     sent = session.posts[0]
@@ -204,13 +217,24 @@ def test_anthropic_request_and_parse() -> None:
     assert sent["json"]["model"] == "claude-haiku-5-5"
 
 
-def test_openrouter_requires_explicit_model() -> None:
-    router = LLMRouter(
-        make_settings(provider="openrouter", openrouter_api_key="k"),
-        session=FakeSession(),
+def test_openrouter_picks_a_free_model_from_the_live_list() -> None:
+    session = FakeSession()
+    session.get_routes["openrouter.ai/api/v1/models"] = FakeResponse(
+        200,
+        {
+            "data": [
+                {"id": "openai/gpt-5"},
+                {"id": "meta-llama/llama-3.3-70b-instruct:free"},
+                {"id": "some/embedding-model"},
+            ]
+        },
     )
-    assert not router.ready()
-    assert "OPSPILOT_OPENROUTER_MODEL" in router.statuses()[0].detail
+    router = LLMRouter(
+        make_settings(provider="openrouter", openrouter_api_key="k"), session=session
+    )
+    assert router.ready()
+    assert router.statuses()[0].model == "meta-llama/llama-3.3-70b-instruct:free"
+    assert session.gets[0]["headers"]["Authorization"] == "Bearer k"
 
 
 def test_api_keys_are_not_exposed_in_settings_repr() -> None:
@@ -322,7 +346,7 @@ def test_complete_structured_gives_up_after_one_repair() -> None:
 def test_model_override_applies_only_to_primary_provider() -> None:
     settings = make_settings(model="custom", allow_cloud=True)
     assert settings.model_for("ollama") == "custom"
-    assert settings.model_for("gemini") == "gemini-2.5-flash"
+    assert settings.model_for("gemini") is None  # chosen from the live list
     explicit = make_settings(provider="anthropic", model="custom")
     assert explicit.model_for("anthropic") == "custom"
     assert explicit.model_for("ollama") == "llama3"

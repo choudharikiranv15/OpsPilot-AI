@@ -18,13 +18,26 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Literal
 
-from pydantic import AliasChoices, Field, SecretStr
+from dotenv import dotenv_values
+from pydantic import (
+    AliasChoices,
+    Field,
+    PrivateAttr,
+    SecretStr,
+    ValidationError,
+    field_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-ProviderName = Literal["auto", "ollama", "gemini", "openrouter", "anthropic"]
-CLOUD_PROVIDERS = ("gemini", "openrouter", "anthropic")
+from opspilot.exceptions import OpsPilotError
+from opspilot.providers import CATALOG, CLOUD_PROVIDER_NAMES, PROVIDER_NAMES
+
+CLOUD_PROVIDERS = CLOUD_PROVIDER_NAMES
+
+
+class ConfigError(OpsPilotError):
+    """Invalid OpsPilot configuration (flags, environment or config file)."""
 
 
 def user_config_file() -> Path:
@@ -46,12 +59,13 @@ class OpsPilotSettings(BaseSettings):
     )
 
     # Provider selection
-    provider: ProviderName = Field(
+    provider: str = Field(
         default="auto",
         description=(
-            "LLM provider. 'auto' uses local Ollama only, plus cloud providers "
-            "with configured keys when allow_cloud is true. Naming a cloud "
-            "provider explicitly counts as opting in to it."
+            "LLM provider (see opspilot.providers.CATALOG). 'auto' uses local "
+            "Ollama only, plus cloud providers with configured keys when "
+            "allow_cloud is true. Naming a cloud provider explicitly counts as "
+            "opting in to it."
         ),
     )
     model: str | None = Field(
@@ -65,11 +79,17 @@ class OpsPilotSettings(BaseSettings):
     # Provider details
     ollama_host: str = Field(default="http://localhost:11434")
     ollama_model: str = Field(default="llama3")
-    gemini_model: str = Field(default="gemini-2.5-flash")
+    gemini_model: str | None = Field(
+        default=None, description="Gemini model (default: chosen from the live list)"
+    )
     anthropic_model: str = Field(default="claude-haiku-5-5")
     openrouter_model: str | None = Field(
         default=None,
-        description="Required for OpenRouter (no default: free model IDs change often)",
+        description="OpenRouter model (default: a free model from the live list)",
+    )
+    custom_base_url: str | None = Field(
+        default=None,
+        description="Base URL of a custom OpenAI-compatible endpoint (.../v1)",
     )
 
     google_api_key: SecretStr | None = Field(
@@ -110,6 +130,40 @@ class OpsPilotSettings(BaseSettings):
         default=True, description="Redact likely secrets before sending to an LLM"
     )
 
+    # Values from the user config file, for keys that are not declared fields
+    # (e.g. GROQ_API_KEY). Filled in by get_settings().
+    _file_values: dict[str, str] = PrivateAttr(default_factory=dict)
+
+    @field_validator("provider", mode="before")
+    @classmethod
+    def _known_provider(cls, value):
+        name = str(value or "auto").strip().lower()
+        if name != "auto" and name not in PROVIDER_NAMES:
+            raise ValueError(
+                f"unknown provider '{value}'. Choose one of: auto, "
+                + ", ".join(PROVIDER_NAMES)
+            )
+        return name
+
+    def api_key(self, provider: str) -> SecretStr | None:
+        """API key for a provider: its standard env var(s), then the config file."""
+        declared = {
+            "gemini": self.google_api_key,
+            "openrouter": self.openrouter_api_key,
+            "anthropic": self.anthropic_api_key,
+        }.get(provider)
+        if declared:
+            return declared
+        info = CATALOG.get(provider)
+        if info is None:
+            return None
+        names = list(info.key_env) + [f"OPSPILOT_{n}" for n in info.key_env]
+        for name in names:
+            value = os.environ.get(name) or self._file_values.get(name)
+            if value and value.strip():
+                return SecretStr(value.strip())
+        return None
+
     @property
     def primary_provider(self) -> str:
         """The provider tried first: the explicit one, or Ollama in auto mode."""
@@ -119,17 +173,35 @@ class OpsPilotSettings(BaseSettings):
         """Model to use for a provider. ``model`` overrides only the primary one."""
         if self.model and provider == self.primary_provider:
             return self.model
-        return {
+        configured = {
             "ollama": self.ollama_model,
             "gemini": self.gemini_model,
             "anthropic": self.anthropic_model,
             "openrouter": self.openrouter_model,
         }.get(provider)
+        if configured:
+            return configured
+        info = CATALOG.get(provider)
+        return info.default_model if info else None
 
 
 def get_settings(**overrides) -> OpsPilotSettings:
-    """Load settings from env and the user config file, applying overrides."""
+    """Load settings from env and the user config file, applying overrides.
+
+    Raises ConfigError with a readable message for invalid values.
+    """
     clean = {k: v for k, v in overrides.items() if v is not None}
     config_file = user_config_file()
     env_file = config_file if config_file.is_file() else None
-    return OpsPilotSettings(_env_file=env_file, **clean)
+    try:
+        settings = OpsPilotSettings(_env_file=env_file, **clean)
+    except ValidationError as e:
+        first = e.errors()[0]
+        field_name = ".".join(str(p) for p in first.get("loc", ())) or "setting"
+        message = str(first.get("msg", "invalid value")).removeprefix("Value error, ")
+        raise ConfigError(f"Invalid {field_name}: {message}") from None
+    if env_file:
+        settings._file_values = {
+            k: v for k, v in dotenv_values(env_file).items() if v is not None
+        }
+    return settings

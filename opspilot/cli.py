@@ -31,6 +31,7 @@ from opspilot.llm import (
     LLMRouter,
     ProviderStatus,
     permitted_provider_names,
+    providers_with_keys,
     small_model_hint,
 )
 from opspilot.pipeline import AnalyzeOptions, run_analysis
@@ -42,7 +43,7 @@ from opspilot.proc import (
     tail_bytes,
 )
 from opspilot.render import render_json, render_terminal, save_report
-from opspilot.settings import get_settings, user_config_file
+from opspilot.settings import ConfigError, get_settings, user_config_file
 
 app = typer.Typer(
     help="OpsPilot: local-first AI diagnosis of build and runtime errors.",
@@ -85,6 +86,14 @@ def _announce_provider(status: ProviderStatus) -> None:
     """Say where data is about to be sent, before sending it."""
     style = "yellow" if status.is_cloud else "dim"
     err.print(f"[{style}]Using LLM: {escape(status.label)}[/{style}]")
+
+
+def _settings(**overrides):
+    """Load settings; report configuration mistakes as a clean error (exit 2)."""
+    try:
+        return get_settings(**overrides)
+    except ConfigError as e:
+        raise _fail(str(e), 2) from None
 
 
 def _fail(message: str, code: int = 1) -> typer.Exit:
@@ -152,7 +161,7 @@ def _execute(
 ) -> None:
     _configure_logging(debug)
     project_root = str(Path.cwd())
-    settings = get_settings(
+    settings = _settings(
         provider=provider,
         model=model,
         allow_cloud=allow_cloud or None,
@@ -433,7 +442,7 @@ def run(
         "analysing its output...[/yellow]"
     )
 
-    settings = get_settings(
+    settings = _settings(
         provider=provider,
         model=model,
         allow_cloud=allow_cloud or None,
@@ -498,7 +507,7 @@ def doctor(
     ),
 ) -> None:
     """Check LLM provider configuration and connectivity."""
-    settings = get_settings(
+    settings = _settings(
         provider=provider, model=model, allow_cloud=allow_cloud or None
     )
     config_file = user_config_file()
@@ -512,18 +521,25 @@ def doctor(
     session = llm.make_session()
     any_ready = False
     out.print()
-    out.print("Providers:")
-    for name, cls in PROVIDERS.items():
-        status = cls(settings, session).status()
-        allowed = name in permitted
-        any_ready = any_ready or (allowed and status.ready)
-        mark = "[green]ready[/green]" if status.ready else "[red]not ready[/red]"
-        use = "will be used" if allowed else "not permitted by current settings"
-        out.print(f"  {escape(status.label)}: {mark}, {use}")
-        out.print(f"      {escape(status.detail)}")
+    out.print("Providers OpsPilot will use, in order:")
+    for name in permitted:
+        provider_obj = PROVIDERS[name](settings, session)
+        ok, detail = provider_obj.verify()
+        status = provider_obj.status()
+        any_ready = any_ready or ok
+        mark = "[green]ready[/green]" if ok else "[red]not ready[/red]"
+        out.print(f"  {escape(status.label)}: {mark}")
+        out.print(f"      {escape(detail)}")
+    keyed = [n for n in providers_with_keys(settings) if n not in permitted]
+    if keyed:
+        out.print(
+            f"Also configured but not in use: {', '.join(keyed)} "
+            "(use --provider NAME, or 'opspilot setup')."
+        )
     out.print()
     if not any_ready:
         out.print("[red]No permitted provider is ready.[/red]")
+        out.print("Run 'opspilot setup' to connect a provider.")
         raise typer.Exit(code=2)
     out.print("[green]OK[/green]: at least one permitted provider is ready.")
     hint = small_model_hint(settings.model_for("ollama"))
