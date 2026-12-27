@@ -2,7 +2,9 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/). While the version is 0.x, minor releases may contain breaking changes.
 
-## [Unreleased] - 0.2.0
+## [Unreleased]
+
+## [0.2.0] - 2026-12-28
 
 A substantial rework based on an end-to-end audit. Focus: correctness, privacy, and honest output.
 
@@ -67,10 +69,11 @@ A substantial rework based on an end-to-end audit. Focus: correctness, privacy, 
 ### Project
 
 - One CI workflow: lint, test matrix (Linux/macOS/Windows × Python 3.11-3.13), clean-wheel install smoke tests, security scans (gitleaks, pip-audit, bandit), and tag-triggered publishing via PyPI Trusted Publishing.
-- Test suite grew from 58 to 150+ tests; coverage from 21% to about 89%.
+- Test suite grew from 58 to 250 tests; line coverage from 21% to about 91%.
 
 ## [0.1.0] - [0.1.6] - 2026-02-03 to 2026-02-05
 
 Initial PyPI releases of `opspilot-ai`: the `analyze` command with planner, verifier and fixer LLM agents, multi-provider fallback (Ollama, Gemini, OpenRouter, HuggingFace), production log fetching, deployment correlation, and severity classification.
 
-[Unreleased]: https://github.com/choudharikiranv15/OpsPilot-AI/commits/main
+[Unreleased]: https://github.com/choudharikiranv15/OpsPilot-AI/compare/v0.2.0...main
+[0.2.0]: https://github.com/choudharikiranv15/OpsPilot-AI/releases/tag/v0.2.0

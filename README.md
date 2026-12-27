@@ -23,12 +23,6 @@ OpsPilot needs Python 3.11+. Install it with [pipx](https://pipx.pypa.io), which
 pipx install opspilot-ai
 ```
 
-Until version 0.2.0 is published on PyPI, install the current version from GitHub instead:
-
-```bash
-pipx install git+https://github.com/choudharikiranv15/OpsPilot-AI.git
-```
-
 ## Connect a model
 
 Run the setup once (or just start using OpsPilot: the first time it needs a model, it offers to run this for you):
