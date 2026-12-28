@@ -575,3 +575,72 @@ def test_vague_top_cause_gets_no_patch(project, fake_llm) -> None:
     top = json.loads(result.stdout)["diagnosis"]["hypotheses"][0]
     assert top["supported"] and not top["specific"]
     assert len(fake_llm.posts) == 2  # no fix request for a category-only cause
+
+
+# --- next steps must be read-only ---------------------------------------------------------
+
+DESTRUCTIVE = [
+    "rm -rf node_modules",
+    "Run DROP TABLE users;",
+    "DELETE FROM sessions",
+    "redis-cli FLUSHALL",
+    "kubectl delete pod api-1",
+    "docker system prune -a",
+    "docker compose down -v",
+    "git reset --hard HEAD~1",
+    "git push origin main --force",
+    "git clean -fd",
+    "terraform destroy",
+    "sudo shutdown -r now",
+    "kill -9 1234",
+    "aws s3 rm s3://bucket/key",
+    "UPDATE users SET active = 0",
+    "chmod -R 777 /var/www",
+]
+READ_ONLY = [
+    "Run: redis-cli -u $REDIS_URL ping",
+    "kubectl logs api-1",
+    "kubectl get pods",
+    "Check why the service shut down",
+    "Inspect the graceful shutdown logs",
+    "SELECT count(*) FROM orders",
+    "docker ps",
+    "docker compose logs api",
+    "git log -5",
+    "terraform plan",
+    "Check the deleted_at column",
+    "pip install redis",
+]
+
+
+@pytest.mark.parametrize("step", DESTRUCTIVE)
+def test_destructive_steps_are_detected(step) -> None:
+    from opspilot.agents.planner import is_destructive_step
+
+    assert is_destructive_step(step)
+
+
+@pytest.mark.parametrize("step", READ_ONLY)
+def test_read_only_steps_are_kept(step) -> None:
+    from opspilot.agents.planner import is_destructive_step
+
+    assert not is_destructive_step(step)
+
+
+def test_destructive_next_steps_are_removed_with_a_warning(project, fake_llm) -> None:
+    reply = diagnosis_reply(
+        next_steps=["Run: redis-cli -u $REDIS_URL ping", "redis-cli FLUSHALL"]
+    )
+    fake_llm.queue += [ollama_reply(reply), ollama_reply({"suggestions": []})]
+    result = run("analyze", "--json")
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    assert data["diagnosis"]["next_steps"] == ["Run: redis-cli -u $REDIS_URL ping"]
+    assert data["diagnosis"]["removed_next_steps"] == 1
+    assert any("1 suggested next step(s) were removed" in w for w in data["warnings"])
+    assert "FLUSHALL" not in run_text(fake_llm, reply)
+
+
+def run_text(fake_llm, reply) -> str:
+    fake_llm.queue += [ollama_reply(reply), ollama_reply({"suggestions": []})]
+    return run("analyze").stdout

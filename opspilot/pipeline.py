@@ -113,6 +113,12 @@ def run_analysis(
         diagnosis = diagnose(facts, project_summary(root), router)
         result.diagnosis = diagnosis
         top = diagnosis.hypotheses[0] if diagnosis.hypotheses else None
+        if diagnosis.removed_next_steps:
+            warnings.append(
+                f"{diagnosis.removed_next_steps} suggested next step(s) were removed "
+                "because they would delete or change data; only read-only checks "
+                "are shown."
+            )
         if top and not top.supported:
             warnings.append(
                 "The model's top hypothesis did not cite any extracted fact; "

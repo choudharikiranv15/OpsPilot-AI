@@ -225,6 +225,34 @@ def _ask_for_specific_causes(
     return raw
 
 
+# Commands that delete or change data or systems. "next_steps" must be read-only
+# checks; the prompt asks for that, and this enforces it.
+_DESTRUCTIVE_STEP = re.compile(
+    r"\brm\s+-[a-z]*[rf]"
+    r"|\b(?:drop|truncate)\s+(?:table|database|schema|index|collection)\b"
+    r"|\btruncate\s+-s\b|\bdelete\s+from\b|\bupdate\s+[\w.`\"]+\s+set\b"
+    r"|\balter\s+table\b|\bflush(?:all|db)\b|\.drop\(\)|\bdropDatabase\b"
+    r"|\bkubectl\s+(?:delete|drain|cordon|scale)\b|\bhelm\s+(?:uninstall|delete)\b"
+    r"|\bdocker(?:-compose|\s+compose)?\s+(?:rm|rmi|kill|down\s+(?:-v|--volumes)"
+    r"|(?:system|volume|image|container)\s+(?:prune|rm))\b"
+    r"|\bgit\s+(?:reset\s+--hard|clean\s+-[a-z]*f|push\s+(?:.*\s)?(?:-f|--force)"
+    r"|branch\s+-D|restore\b|checkout\s+(?:--\s|\.)|stash\s+(?:drop|clear))"
+    r"|\bterraform\s+(?:destroy|apply)\b"
+    r"|\b(?:mkfs(?:\.\w+)?|wipefs|fdisk)\b|\bdd\s+if="
+    r"|\b(?:shutdown|reboot|poweroff|halt)\s+(?:-\w|now\b)"
+    r"|\bkill\s+-(?:9|KILL)\b|\b(?:pkill|killall)\s"
+    r"|\bch(?:mod|own)\s+-R\b"
+    r"|\baws\s+s3\s+(?:rm|rb)\b|\baws\s+\S+\s+(?:delete|terminate)-"
+    r"|\bgcloud\s+.*\b(?:delete|reset)\b|\baz\s+.*\bdelete\b",
+    re.IGNORECASE,
+)
+
+
+def is_destructive_step(step: str) -> bool:
+    """True when a suggested step would delete or change data or systems."""
+    return bool(_DESTRUCTIVE_STEP.search(step))
+
+
 def diagnose(facts: list[Fact], project_summary: dict, router: LLMRouter) -> Diagnosis:
     """Ask the model for hypotheses and keep only citations of real facts."""
     user = build_user_prompt(facts, project_summary)
@@ -255,9 +283,11 @@ def diagnose(facts: list[Fact], project_summary: dict, router: LLMRouter) -> Dia
             )
         )
     hypotheses.sort(key=lambda h: (h.supported, h.specific, h.confidence), reverse=True)
+    steps = raw.next_steps[:6]
     return Diagnosis(
         summary=raw.summary,
         hypotheses=hypotheses,
         missing_information=raw.missing_information[:5],
-        next_steps=raw.next_steps[:6],
+        next_steps=[step for step in steps if not is_destructive_step(step)],
+        removed_next_steps=sum(is_destructive_step(step) for step in steps),
     )

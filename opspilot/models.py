@@ -59,6 +59,9 @@ class Diagnosis(BaseModel):
     hypotheses: list[Hypothesis] = Field(default_factory=list)
     missing_information: list[str] = Field(default_factory=list)
     next_steps: list[str] = Field(default_factory=list)
+    removed_next_steps: int = Field(
+        default=0, description="Suggested steps removed because they were not read-only"
+    )
 
 
 class Suggestion(BaseModel):

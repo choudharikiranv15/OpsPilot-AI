@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- Suggested next steps are now checked, not only asked for, to be read-only: steps containing commands that delete or change data or systems (`rm -rf`, `DROP`/`TRUNCATE`/`DELETE FROM`, `FLUSHALL`, `kubectl delete`, `docker ... prune`, `git reset --hard`, force pushes, `terraform destroy`, `kill -9`, ...) are removed and a warning says how many. `--json` diagnoses have a new `removed_next_steps` count.
 - A hypothesis whose cause is only a category word (for example "configuration" or "database issue") is no longer accepted as is. OpsPilot asks the model once more for the specific cause; if it is still vague, the hypothesis is shown as "Unspecified ... problem", ranked below specific ones, and gets no patch. `--json` hypotheses have a new `specific` field.
 - A Python traceback in a log no longer produces an empty "ERROR Traceback (most recent call last):" fact. The header is folded into the exception line that ends the traceback, so a repeated error is counted once instead of appearing as two unrelated facts.
 - `go test` failures produced no facts (Go prints `--- FAIL:` and `FAIL`, which the error-line matcher missed). Failing tests are now reported with a summary fact and one fact per `t.Error`/`t.Fatal` message, linked to the test file; subtests, `-v` output and panics inside tests are handled, and compile errors in tests stay `build_error`.
