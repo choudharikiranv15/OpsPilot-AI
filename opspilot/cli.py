@@ -28,6 +28,7 @@ from opspilot.configure import update_config_file
 from opspilot.constants import CONFIDENCE_THRESHOLD, VERSION
 from opspilot.context.production_logs import LogSourceError
 from opspilot.exceptions import LLMError
+from opspilot.github import in_github_actions, publish, step_outputs, write_outputs
 from opspilot.llm import (
     PROVIDERS,
     LLMRouter,
@@ -173,6 +174,7 @@ def _execute(
     allow_cloud: bool,
     no_redact: bool,
     no_fix: bool,
+    github: bool = False,
 ) -> None:
     _configure_logging(debug)
     project_root = str(Path.cwd())
@@ -229,7 +231,7 @@ def _execute(
         ),
         suggest_fixes=not no_fix,
     )
-    _analyze_and_render(options, router, output_json, output_file, verbose)
+    _analyze_and_render(options, router, output_json, output_file, verbose, github)
 
 
 def _analyze_and_render(
@@ -238,6 +240,7 @@ def _analyze_and_render(
     output_json: bool,
     output_file: str | None,
     verbose: bool,
+    github: bool = False,
 ) -> None:
     progress = Progress(
         SpinnerColumn(),
@@ -272,6 +275,25 @@ def _analyze_and_render(
         sys.stdout.flush()
     else:
         render_terminal(result, out, verbose=verbose)
+    if github:
+        _publish_github(result, output_json)
+
+
+def _publish_github(result, output_json: bool) -> None:
+    """Job summary, annotations and step outputs (stdout stays JSON with --json)."""
+    if not in_github_actions():
+        err.print(
+            "[yellow]--github is meant for GitHub Actions (GITHUB_ACTIONS is not "
+            "set); printing annotations only.[/yellow]"
+        )
+    stream = sys.stderr if output_json else sys.stdout
+
+    def write(text: str) -> None:
+        stream.write(text)
+        stream.flush()
+
+    for note in publish(result, write=write):
+        err.print(f"[yellow]{escape(note)}[/yellow]")
 
 
 @app.command()
@@ -350,6 +372,12 @@ def analyze(
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help="Show all extracted facts."
     ),
+    github: bool = typer.Option(
+        False,
+        "--github",
+        help="Also write GitHub Actions output: job summary, file/line "
+        "annotations and step outputs (facts, severity, top-cause).",
+    ),
     debug: bool = typer.Option(False, "--debug", help="Debug logging to stderr."),
 ) -> None:
     """
@@ -388,6 +416,7 @@ def analyze(
         allow_cloud=allow_cloud,
         no_redact=no_redact,
         no_fix=no_fix,
+        github=github,
     )
 
 
@@ -420,6 +449,12 @@ def run(
     ),
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help="Show all extracted facts."
+    ),
+    github: bool = typer.Option(
+        False,
+        "--github",
+        help="Also write GitHub Actions output: job summary, file/line "
+        "annotations and step outputs (facts, severity, top-cause).",
     ),
     debug: bool = typer.Option(False, "--debug", help="Debug logging to stderr."),
 ) -> None:
@@ -457,6 +492,8 @@ def run(
 
     if code == 0:
         err.print("[dim]opspilot: the command succeeded; nothing to analyse.[/dim]")
+        if github:
+            write_outputs(step_outputs(None))
         return
     exit_code = code if code > 0 else 128 - code  # negative = killed by signal
     err.print(
@@ -493,7 +530,7 @@ def run(
         build_source="command output",
         suggest_fixes=not no_fix,
     )
-    _analyze_and_render(options, router, output_json, output_file, verbose)
+    _analyze_and_render(options, router, output_json, output_file, verbose, github)
     raise typer.Exit(code=exit_code)
 
 

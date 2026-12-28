@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- `--github` for `analyze` and `run`: in GitHub Actions, writes the report to the job summary, annotates the files and lines the facts point to (a stack frame gets the error it belongs to), and sets the step outputs `facts`, `severity` and `top-cause`. Text written to the summary and annotations is passed through secret redaction.
+
 ## [0.2.1] - 2026-12-28
 
 More accurate facts and safer suggestions.
