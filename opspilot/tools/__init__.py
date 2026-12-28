@@ -3,6 +3,7 @@
 import re
 
 from opspilot.tools.pattern_analysis import (
+    assess_severity,
     build_error_timeline,
     identify_error_patterns,
 )
@@ -135,6 +136,24 @@ def classify_output(output: str, has_diagnostics: bool = False) -> str:
     return "build"
 
 
+# Severity levels: P0 critical (service down), P1 high (major functionality
+# broken), P2 medium (degraded, or work blocked), P3 low.
+def _output_severity(output: str, parsed: dict) -> tuple[str, str]:
+    """Severity estimate and reason for failing command/build output."""
+    content = identify_error_patterns(output)
+    level, reason = assess_severity(content)
+    kind = classify_output(output)
+    if kind == "runtime":
+        classes = [e["error_class"] for e in parsed["errors"] if e.get("error_class")]
+        what = f" with an unhandled {classes[-1]}" if classes else ""
+        floor = ("P1", f"the program crashed{what}")
+    elif kind == "test":
+        floor = ("P2", "tests failed")
+    else:
+        floor = ("P2", "the build failed")
+    return (level, reason) if reason and level < floor[0] else floor
+
+
 def collect_evidence(context: dict) -> dict:
     """
     Heuristic error statistics for the build output and logs in ``context``.
@@ -145,21 +164,29 @@ def collect_evidence(context: dict) -> dict:
     evidence: dict = {}
     logs = context.get("logs")
     build_output = context.get("build_errors")
+    estimates: list[tuple[str, str]] = []
 
     if build_output:
         parsed_build = parse_build_errors(build_output)
         if parsed_build.get("errors"):
             evidence["build_errors"] = parsed_build
-            evidence["severity"] = "P1"  # a failing build blocks delivery
+            estimates.append(_output_severity(build_output, parsed_build))
 
     if logs:
         error_patterns = identify_error_patterns(logs)
         if error_patterns:
             evidence["error_patterns"] = error_patterns
-            evidence.setdefault("severity", error_patterns.get("severity", "P3"))
+            level, reason = assess_severity(error_patterns)
+            estimates.append((level, f"{reason} in the logs" if reason else ""))
             evidence["error_count"] = error_patterns.get("error_count", 0)
         timeline = build_error_timeline(logs)
         if timeline:
             evidence["timeline"] = timeline
+
+    if estimates:
+        # "P0" sorts before "P1": most severe first, preferring one with a reason
+        level, reason = min(estimates, key=lambda e: (e[0], not e[1]))
+        evidence["severity"] = level
+        evidence["severity_reason"] = reason or "no high-impact error patterns found"
 
     return evidence

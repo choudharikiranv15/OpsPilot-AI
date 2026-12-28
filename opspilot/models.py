@@ -85,6 +85,7 @@ class AnalysisResult(BaseModel):
     mode: Literal["diagnose", "facts_only"]
     inputs: list[str] = Field(default_factory=list)
     severity: str | None = None
+    severity_reason: str | None = None
     facts: list[Fact] = Field(default_factory=list)
     diagnosis: Diagnosis | None = None
     suggestions: list[Suggestion] = Field(default_factory=list)

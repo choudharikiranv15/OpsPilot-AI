@@ -351,6 +351,7 @@ def test_reports_are_written(project, fake_llm, name) -> None:
     text = (project / name).read_text("utf-8")
     assert "F1" in text
     assert "Redis is unreachable" in text
+    assert "P1" in text and "database or connection errors in the logs" in text
 
 
 def test_doctor_reports_ready_local_provider(project, fake_llm) -> None:

@@ -137,13 +137,20 @@ def _extract_stack_traces(logs: str) -> int:
 
 
 def _assess_severity(patterns: dict) -> str:
+    """Severity level only; see ``assess_severity``."""
+    return assess_severity(patterns)[0]
+
+
+def assess_severity(patterns: dict) -> tuple[str, str]:
     """
-    Assess overall severity based on error patterns.
+    Assess overall severity based on error patterns, with the reason.
 
     P0 = Critical (production down)
     P1 = High (major functionality broken)
     P2 = Medium (degraded performance)
     P3 = Low (minor issues)
+
+    The reason is empty when no pattern raised the level above P3.
     """
     http_5xx = sum(
         count
@@ -154,20 +161,19 @@ def _assess_severity(patterns: dict) -> str:
     timeout_count = patterns.get("timeout_errors", 0)
     db_errors = len(patterns.get("database_errors", []))
 
-    # P0: Multiple 5xx errors or OOM
-    if http_5xx > 10 or memory_errors > 0:
-        return "P0"
-
-    # P1: Significant 5xx or database errors
-    if http_5xx > 5 or db_errors > 0:
-        return "P1"
-
-    # P2: Moderate errors or timeouts
-    if http_5xx > 0 or timeout_count > 5:
-        return "P2"
-
-    # P3: Minor 4xx errors only
-    return "P3"
+    if memory_errors > 0:
+        return "P0", "out-of-memory errors"
+    if http_5xx > 10:
+        return "P0", f"{http_5xx} HTTP 5xx responses"
+    if db_errors > 0:
+        return "P1", "database or connection errors"
+    if http_5xx > 5:
+        return "P1", f"{http_5xx} HTTP 5xx responses"
+    if http_5xx > 0:
+        return "P2", f"{http_5xx} HTTP 5xx response(s)"
+    if timeout_count > 5:
+        return "P2", f"{timeout_count} timeouts"
+    return "P3", ""
 
 
 def _count_total_errors(patterns: dict) -> int:

@@ -97,6 +97,7 @@ def run_analysis(
         mode="diagnose" if options.use_llm else "facts_only",
         inputs=inputs,
         severity=evidence.get("severity"),
+        severity_reason=evidence.get("severity_reason"),
         facts=facts,
         seen_before=find_similar_issues(root, evidence) if evidence else [],
     )

@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- **Severity is estimated from the content.** It used to be P1 for any failing build or command output. Now out-of-memory errors or more than 10 HTTP 5xx responses give P0; database or connection errors, more than 5 HTTP 5xx responses or a crashed program give P1; a failed build or test run, any HTTP 5xx or many timeouts give P2; anything else P3. The most severe signal from command output and logs wins, and its reason is shown next to the label (`severity_reason` in `--json`).
 - **Errors from command output are labelled by what failed.** Facts from `run`, `--stdin`, `--error` and `--build-cmd` output have the kind `runtime_error` (exception, panic, crash), `test_failure` (failing test run) or `build_error` (compiler, bundler, package manager) instead of always `build_error`. The `--json` fields are unchanged (`schema_version` stays `"1"`), but `kind` has the two new values.
 
 ### Fixed

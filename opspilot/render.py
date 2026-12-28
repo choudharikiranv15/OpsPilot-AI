@@ -39,6 +39,12 @@ def _fact_line(fact: Fact) -> Text:
     return line
 
 
+def _severity(result: AnalysisResult) -> str:
+    if result.severity_reason:
+        return f"{result.severity} ({result.severity_reason})"
+    return result.severity or ""
+
+
 def render_terminal(
     result: AnalysisResult, console: Console, verbose: bool = False
 ) -> None:
@@ -48,7 +54,7 @@ def render_terminal(
         console.print(Text("Inputs: " + ", ".join(result.inputs), style="dim"))
     if result.severity:
         console.print(
-            Text(f"Severity estimate (heuristic): {result.severity}", style="dim")
+            Text(f"Severity estimate (heuristic): {_severity(result)}", style="dim")
         )
 
     console.print()
@@ -164,7 +170,7 @@ def render_markdown(result: AnalysisResult) -> str:
         f"- **Inputs:** {', '.join(result.inputs) or 'none'}",
     ]
     if result.severity:
-        lines.append(f"- **Severity estimate (heuristic):** {result.severity}")
+        lines.append(f"- **Severity estimate (heuristic):** {_md(_severity(result))}")
     if result.llm:
         lines.append(
             f"- **LLM:** {result.llm.provider} ({result.llm.model}, {result.llm.location}); "

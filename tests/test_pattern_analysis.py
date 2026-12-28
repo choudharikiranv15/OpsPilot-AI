@@ -237,3 +237,54 @@ if __name__ == "__main__":
 )
 def test_http_status_requires_http_context(line, expected):
     assert _extract_http_errors(line) == expected
+
+
+# --- severity for command/build output (collect_evidence) ------------------------
+
+CRASH = (
+    "Traceback (most recent call last):\n"
+    '  File "app/main.py", line 1, in <module>\n'
+    "KeyError: 'DATABASE_URL'\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("output", "severity", "reason"),
+    [
+        (
+            "src/a.ts(1,1): error TS2322: Type 'string' is not assignable\n",
+            "P2",
+            "the build failed",
+        ),
+        (
+            "FAILED tests/test_a.py::test_x - AssertionError: assert 1 == 2\n",
+            "P2",
+            "tests failed",
+        ),
+        (CRASH, "P1", "the program crashed with an unhandled KeyError"),
+        (
+            CRASH.replace("KeyError: 'DATABASE_URL'", "MemoryError: out of memory"),
+            "P0",
+            "out-of-memory errors",
+        ),
+    ],
+)
+def test_output_severity_depends_on_content(output, severity, reason) -> None:
+    from opspilot.tools import collect_evidence
+
+    evidence = collect_evidence({"build_errors": output})
+    assert (evidence["severity"], evidence["severity_reason"]) == (severity, reason)
+
+
+def test_most_severe_of_output_and_logs_wins() -> None:
+    from opspilot.tools import collect_evidence
+
+    logs = "ERROR psycopg2.OperationalError: connection refused\n"
+    build = "src/a.ts(1,1): error TS2322: Type 'string' is not assignable\n"
+    evidence = collect_evidence({"build_errors": build, "logs": logs})
+    assert evidence["severity"] == "P1"
+    assert evidence["severity_reason"] == "database or connection errors in the logs"
+
+    quiet = collect_evidence({"logs": "WARN 404 Not Found\n"})
+    assert quiet["severity"] == "P3"
+    assert quiet["severity_reason"] == "no high-impact error patterns found"
