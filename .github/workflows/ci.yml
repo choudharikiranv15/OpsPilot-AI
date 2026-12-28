@@ -84,6 +84,57 @@ jobs:
           path: dist/
       - run: python scripts/ci_smoke_test.py dist
 
+  action:
+    # Runs the repository's own GitHub Action (action.yml) on real runners.
+    name: Action self-test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: A failing command is analysed and keeps its exit code
+        id: failing
+        uses: ./
+        continue-on-error: true
+        with:
+          run: python -c "import os; os.environ['DATABASE_URL']"
+      - name: A passing command is not analysed
+        id: passing
+        uses: ./
+        with:
+          run: python -c "print('ok')"
+      - name: Write captured build output
+        shell: bash
+        run: |
+          printf "src/app.ts(3,7): error TS2322: Type 'string' is not assignable to type 'number'.\n" > build-output.txt
+      - name: Captured output from a file
+        id: logfile
+        uses: ./
+        with:
+          log-file: build-output.txt
+      - name: Check the results
+        shell: bash
+        env:
+          FAILING_OUTCOME: ${{ steps.failing.outcome }}
+          FAILING_FACTS: ${{ steps.failing.outputs.facts }}
+          FAILING_SEVERITY: ${{ steps.failing.outputs.severity }}
+          FAILING_REPORT: ${{ steps.failing.outputs.report }}
+          PASSING_FACTS: ${{ steps.passing.outputs.facts }}
+          LOGFILE_SEVERITY: ${{ steps.logfile.outputs.severity }}
+        run: |
+          set -eux
+          test "$FAILING_OUTCOME" = failure
+          test "$FAILING_FACTS" -gt 0
+          test "$FAILING_SEVERITY" = P1
+          python -c "import json, sys; facts = json.load(open(sys.argv[1], encoding='utf-8'))['facts']; assert any(f['kind'] == 'runtime_error' and 'KeyError' in f['text'] for f in facts), facts" "$FAILING_REPORT"
+          test "$PASSING_FACTS" = 0
+          test "$LOGFILE_SEVERITY" = P2
+
   security:
     name: Security scans
     runs-on: ubuntu-latest
@@ -109,7 +160,7 @@ jobs:
     # workflow "ci.yml", environment "pypi".
     name: Publish to PyPI
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [lint, test, smoke, security]
+    needs: [lint, test, smoke, action, security]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

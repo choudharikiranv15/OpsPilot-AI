@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- **GitHub Action** (`uses: choudharikiranv15/OpsPilot-AI@v0.3.0`): runs a command (`run:`) or analyses captured output (`log-file:`) and, on failure, writes the job summary and annotations, keeping the command's exit code. Facts only by default; `provider:` opts in to an AI diagnosis and `comment: true` to a pull-request comment. Installs OpsPilot from the action's own version into a private virtual environment. Outputs `facts`, `severity`, `top-cause` and `report`.
 - `--github` for `analyze` and `run`: in GitHub Actions, writes the report to the job summary, annotates the files and lines the facts point to (a stack frame gets the error it belongs to), and sets the step outputs `facts`, `severity` and `top-cause`. Text written to the summary and annotations is passed through secret redaction.
 - `--github-comment`: also posts the report as a pull-request comment and updates that same comment on later runs instead of adding new ones. A missing token, a run that is not for a pull request, or the read-only token of a pull request from a fork only produce a note; the step's result is not affected. Needs `permissions: pull-requests: write`.
 

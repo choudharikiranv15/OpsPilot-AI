@@ -148,6 +148,60 @@ On a real TypeScript project with 140 compiler errors, the facts lead with `140 
 
 Exit codes for `analyze`: `0` success, `1` error (bad log source, LLM failure, ...), `2` usage or setup problem (no ready provider, invalid options). `opspilot run` exits with the wrapped command's exit code; if no LLM is ready it still shows the extracted facts.
 
+## In GitHub Actions
+
+Run a step through the OpsPilot action. If the command fails, the job summary shows the facts, the failing lines in your code get annotations, and the step still fails with the command's exit code. By default no AI is used and nothing is sent anywhere.
+
+```yaml
+- uses: choudharikiranv15/OpsPilot-AI@v0.3.0
+  with:
+    run: npm test
+```
+
+For output captured by an earlier step:
+
+```yaml
+- run: npm run build 2>&1 | tee build-output.txt
+- if: failure()
+  uses: choudharikiranv15/OpsPilot-AI@v0.3.0
+  with:
+    log-file: build-output.txt
+```
+
+With an AI diagnosis and a pull-request comment (this sends the facts to the provider you name):
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write   # only needed for comment: true
+
+steps:
+  - uses: actions/checkout@v4
+  - uses: choudharikiranv15/OpsPilot-AI@v0.3.0
+    with:
+      run: pytest
+      provider: groq
+      comment: true
+    env:
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+```
+
+| Input | Default | Meaning |
+|---|---|---|
+| `run` | | Command to run with bash. Use either `run` or `log-file`. |
+| `log-file` | | File of captured output to analyse instead; the step then succeeds. |
+| `working-directory` | `.` | The project to analyse. |
+| `provider` / `model` | | LLM provider and model for an AI diagnosis. Empty: facts only. |
+| `comment` | `false` | Also post the report as a pull-request comment, updated on later runs. |
+| `github-token` | `github.token` | Token for the comment. |
+
+Outputs: `facts` (count), `severity` (P0-P3), `top-cause` (the AI's top cause when it cites a fact) and `report` (path of the JSON report, e.g. for `actions/upload-artifact`).
+
+- The action needs Python 3.11+ on the runner (GitHub-hosted runners have it; elsewhere add `actions/setup-python` first). It installs OpsPilot from the action's own version into a private virtual environment, so your job's Python setup is not changed.
+- Text in the summary, annotations and comment passes through the same secret redaction as prompts. Job summaries are visible to anyone who can see the workflow runs, which for a public repository is everyone.
+- Pull requests from forks get a read-only token, so `comment: true` only prints a note there.
+- Without the action, any workflow step can run `opspilot run --github -- npm test` (and `--github-comment`) after `pipx install opspilot-ai`.
+
 ## Privacy
 
 OpsPilot sends data only to the provider you chose (with `opspilot setup`, `OPSPILOT_PROVIDER` or `--provider`), and prints the provider and model before the first request.

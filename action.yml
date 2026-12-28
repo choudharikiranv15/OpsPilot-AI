@@ -1,0 +1,139 @@
+name: OpsPilot failure analysis
+description: >-
+  When a build, test or deploy step fails, explain why: deterministic facts
+  from the output (no AI by default) in the job summary and as file/line
+  annotations, with an optional cited AI diagnosis.
+author: choudharikiranv15
+branding:
+  icon: search
+  color: blue
+
+inputs:
+  run:
+    description: >-
+      Command to run with bash. If it fails, OpsPilot analyses its output and
+      the step fails with the command's exit code. Use either run or log-file.
+    required: false
+    default: ""
+  log-file:
+    description: >-
+      Analyse this file of captured output instead of running a command, e.g.
+      in a later step with `if: failure()`. The step then succeeds.
+    required: false
+    default: ""
+  working-directory:
+    description: Directory of the project to analyse.
+    required: false
+    default: "."
+  provider:
+    description: >-
+      LLM provider for an AI diagnosis (for example groq, gemini, openai,
+      anthropic). Empty (default) means facts only: nothing is sent anywhere.
+      Pass the provider's API key as an environment variable from a secret,
+      for example GROQ_API_KEY.
+    required: false
+    default: ""
+  model:
+    description: Model for the provider (optional).
+    required: false
+    default: ""
+  comment:
+    description: >-
+      Also post the report as a pull-request comment, updated on later runs.
+      Needs `permissions: pull-requests: write`.
+    required: false
+    default: "false"
+  github-token:
+    description: Token used for the pull-request comment.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  facts:
+    description: Number of extracted facts (0 when the command succeeded).
+    value: ${{ steps.analyse.outputs.facts }}
+  severity:
+    description: Heuristic severity estimate (P0-P3), empty when nothing was analysed.
+    value: ${{ steps.analyse.outputs.severity }}
+  top-cause:
+    description: The AI diagnosis's top cause when it cites a fact, otherwise empty.
+    value: ${{ steps.analyse.outputs.top-cause }}
+  report:
+    description: Path of the JSON report, when an analysis ran.
+    value: ${{ steps.analyse.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install OpsPilot
+      id: install
+      shell: bash
+      run: |
+        set -euo pipefail
+        PY=""
+        for candidate in python3 python; do
+          if command -v "$candidate" >/dev/null 2>&1 &&
+             "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+            PY="$candidate"
+            break
+          fi
+        done
+        if [ -z "$PY" ]; then
+          echo "::error title=OpsPilot::Python 3.11 or newer is required. Add actions/setup-python before this step."
+          exit 2
+        fi
+        # A private virtualenv, so the job's own Python environment is untouched.
+        VENV="$RUNNER_TEMP/opspilot-venv"
+        "$PY" -m venv "$VENV"
+        if [ -x "$VENV/bin/python" ]; then BIN="$VENV/bin"; else BIN="$VENV/Scripts"; fi
+        "$BIN/python" -m pip install --quiet --disable-pip-version-check "$GITHUB_ACTION_PATH"
+        echo "bin=$BIN/opspilot" >> "$GITHUB_OUTPUT"
+
+    - name: Run and analyse
+      id: analyse
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        # Inputs are passed as environment variables, never interpolated into
+        # the script, so their content cannot inject shell code.
+        OPSPILOT_BIN: ${{ steps.install.outputs.bin }}
+        INPUT_RUN: ${{ inputs.run }}
+        INPUT_LOG_FILE: ${{ inputs.log-file }}
+        INPUT_PROVIDER: ${{ inputs.provider }}
+        INPUT_MODEL: ${{ inputs.model }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -uo pipefail
+        # A new file per use, so a later step never reports an earlier step's report.
+        REPORT="$RUNNER_TEMP/opspilot-report-$RANDOM$RANDOM.json"
+        args=(--github -o "$REPORT")
+        if [ "$INPUT_COMMENT" = "true" ]; then args+=(--github-comment); fi
+        if [ -n "$INPUT_PROVIDER" ]; then
+          args+=(--provider "$INPUT_PROVIDER")
+          if [ -n "$INPUT_MODEL" ]; then args+=(--model "$INPUT_MODEL"); fi
+        else
+          args+=(--no-llm)
+        fi
+        if [ -n "$INPUT_RUN" ] && [ -n "$INPUT_LOG_FILE" ]; then
+          echo "::error title=OpsPilot::Set either run or log-file, not both."
+          exit 2
+        fi
+        if [ -n "$INPUT_RUN" ]; then
+          SHELL_EXE="$BASH"
+          if command -v cygpath >/dev/null 2>&1; then SHELL_EXE="$(cygpath -w "$BASH")"; fi
+          "$OPSPILOT_BIN" run "${args[@]}" -- "$SHELL_EXE" -eo pipefail -c "$INPUT_RUN"
+          code=$?
+        elif [ -n "$INPUT_LOG_FILE" ]; then
+          if [ ! -f "$INPUT_LOG_FILE" ]; then
+            echo "::error title=OpsPilot::log-file not found: $INPUT_LOG_FILE"
+            exit 2
+          fi
+          "$OPSPILOT_BIN" analyze --stdin "${args[@]}" < "$INPUT_LOG_FILE"
+          code=$?
+        else
+          echo "::error title=OpsPilot::Set run (a command) or log-file."
+          exit 2
+        fi
+        if [ -f "$REPORT" ]; then echo "report=$REPORT" >> "$GITHUB_OUTPUT"; fi
+        exit "$code"
