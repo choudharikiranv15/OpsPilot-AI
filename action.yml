@@ -104,7 +104,9 @@ runs:
         INPUT_COMMENT: ${{ inputs.comment }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
-        set -uo pipefail
+        # GitHub runs this with bash -e; the exit code is handled below instead,
+        # so the report path is still written when the command fails.
+        set +e -u -o pipefail
         # A new file per use, so a later step never reports an earlier step's report.
         REPORT="$RUNNER_TEMP/opspilot-report-$RANDOM$RANDOM.json"
         args=(--github -o "$REPORT")
