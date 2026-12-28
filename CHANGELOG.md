@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - `--github` for `analyze` and `run`: in GitHub Actions, writes the report to the job summary, annotates the files and lines the facts point to (a stack frame gets the error it belongs to), and sets the step outputs `facts`, `severity` and `top-cause`. Text written to the summary and annotations is passed through secret redaction.
+- `--github-comment`: also posts the report as a pull-request comment and updates that same comment on later runs instead of adding new ones. A missing token, a run that is not for a pull request, or the read-only token of a pull request from a fork only produce a note; the step's result is not affected. Needs `permissions: pull-requests: write`.
 
 ## [0.2.1] - 2026-12-28
 

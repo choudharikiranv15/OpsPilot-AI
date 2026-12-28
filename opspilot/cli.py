@@ -175,6 +175,7 @@ def _execute(
     no_redact: bool,
     no_fix: bool,
     github: bool = False,
+    github_comment: bool = False,
 ) -> None:
     _configure_logging(debug)
     project_root = str(Path.cwd())
@@ -231,7 +232,9 @@ def _execute(
         ),
         suggest_fixes=not no_fix,
     )
-    _analyze_and_render(options, router, output_json, output_file, verbose, github)
+    _analyze_and_render(
+        options, router, output_json, output_file, verbose, github, github_comment
+    )
 
 
 def _analyze_and_render(
@@ -241,6 +244,7 @@ def _analyze_and_render(
     output_file: str | None,
     verbose: bool,
     github: bool = False,
+    github_comment: bool = False,
 ) -> None:
     progress = Progress(
         SpinnerColumn(),
@@ -275,11 +279,11 @@ def _analyze_and_render(
         sys.stdout.flush()
     else:
         render_terminal(result, out, verbose=verbose)
-    if github:
-        _publish_github(result, output_json)
+    if github or github_comment:
+        _publish_github(result, output_json, github_comment)
 
 
-def _publish_github(result, output_json: bool) -> None:
+def _publish_github(result, output_json: bool, comment: bool) -> None:
     """Job summary, annotations and step outputs (stdout stays JSON with --json)."""
     if not in_github_actions():
         err.print(
@@ -292,8 +296,8 @@ def _publish_github(result, output_json: bool) -> None:
         stream.write(text)
         stream.flush()
 
-    for note in publish(result, write=write):
-        err.print(f"[yellow]{escape(note)}[/yellow]")
+    for problem, note in publish(result, write=write, comment=comment):
+        err.print(f"[yellow]{escape(note)}[/yellow]" if problem else escape(note))
 
 
 @app.command()
@@ -378,6 +382,12 @@ def analyze(
         help="Also write GitHub Actions output: job summary, file/line "
         "annotations and step outputs (facts, severity, top-cause).",
     ),
+    github_comment: bool = typer.Option(
+        False,
+        "--github-comment",
+        help="With --github, also post the report as a pull-request comment, "
+        "updated on later runs (needs GITHUB_TOKEN with pull-requests: write).",
+    ),
     debug: bool = typer.Option(False, "--debug", help="Debug logging to stderr."),
 ) -> None:
     """
@@ -417,6 +427,7 @@ def analyze(
         no_redact=no_redact,
         no_fix=no_fix,
         github=github,
+        github_comment=github_comment,
     )
 
 
@@ -456,6 +467,12 @@ def run(
         help="Also write GitHub Actions output: job summary, file/line "
         "annotations and step outputs (facts, severity, top-cause).",
     ),
+    github_comment: bool = typer.Option(
+        False,
+        "--github-comment",
+        help="With --github, also post the report as a pull-request comment, "
+        "updated on later runs (needs GITHUB_TOKEN with pull-requests: write).",
+    ),
     debug: bool = typer.Option(False, "--debug", help="Debug logging to stderr."),
 ) -> None:
     """
@@ -492,7 +509,7 @@ def run(
 
     if code == 0:
         err.print("[dim]opspilot: the command succeeded; nothing to analyse.[/dim]")
-        if github:
+        if github or github_comment:
             write_outputs(step_outputs(None))
         return
     exit_code = code if code > 0 else 128 - code  # negative = killed by signal
@@ -530,7 +547,9 @@ def run(
         build_source="command output",
         suggest_fixes=not no_fix,
     )
-    _analyze_and_render(options, router, output_json, output_file, verbose, github)
+    _analyze_and_render(
+        options, router, output_json, output_file, verbose, github, github_comment
+    )
     raise typer.Exit(code=exit_code)
 
 

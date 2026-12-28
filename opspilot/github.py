@@ -1,6 +1,6 @@
-"""GitHub Actions output: job summary, annotations and step outputs.
+"""GitHub Actions output: job summary, annotations, step outputs, PR comment.
 
-Used by ``--github`` (and the OpsPilot GitHub Action). Text written to the
+Used by ``--github`` / ``--github-comment`` (and the OpsPilot GitHub Action). Text written to the
 job summary and to annotations is passed through secret redaction first:
 these are new places where log content becomes visible, unlike the job log,
 which already contains the raw command output.
@@ -8,16 +8,23 @@ which already contains the raw command output.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import uuid
 from collections.abc import Callable
+from pathlib import Path
+
+import requests
 
 from opspilot.models import OUTPUT_ERROR_KINDS, AnalysisResult, Fact
 from opspilot.redact import redact
 from opspilot.render import render_markdown
 
 MAX_ANNOTATIONS = 10  # GitHub shows at most 10 error annotations per step
+COMMENT_MARKER = "<!-- opspilot-report -->"
+MAX_COMMENT_CHARS = 60_000  # GitHub's limit is 65,536
+MAX_COMMENT_PAGES = 10
 
 
 def in_github_actions() -> bool:
@@ -113,28 +120,121 @@ def write_outputs(values: dict[str, str]) -> None:
     _append(path, "".join(lines))
 
 
+def pull_request_number() -> int | None:
+    """The pull request this workflow run belongs to, from the event payload."""
+    path = os.environ.get("GITHUB_EVENT_PATH")
+    if not path:
+        return None
+    try:
+        event = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    number = (event.get("pull_request") or {}).get("number")
+    return number if isinstance(number, int) else None
+
+
+def upsert_pr_comment(
+    body: str, session: requests.Session | None = None
+) -> tuple[bool, str]:
+    """Create OpsPilot's comment on the current pull request, or update it.
+
+    Returns (posted, message). Never raises: a missing token, a run that is not
+    for a pull request or a read-only token (pull requests from forks) only
+    produce a message.
+    """
+    token = os.environ.get("GITHUB_TOKEN")
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    if not token or not repo:
+        return (
+            False,
+            "PR comment skipped: GITHUB_TOKEN or GITHUB_REPOSITORY is not set.",
+        )
+    number = pull_request_number()
+    if number is None:
+        return False, "PR comment skipped: this workflow run is not for a pull request."
+    api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    text = f"{COMMENT_MARKER}\n{body}"
+    if len(text) > MAX_COMMENT_CHARS:
+        text = text[:MAX_COMMENT_CHARS] + "\n\n_Report truncated; see the job summary._"
+    session = session or requests.Session()
+    comments_url = f"{api}/repos/{repo}/issues/{number}/comments"
+    try:
+        existing = None
+        for page in range(1, MAX_COMMENT_PAGES + 1):
+            response = session.get(
+                f"{comments_url}?per_page=100&page={page}", headers=headers, timeout=15
+            )
+            if response.status_code != 200:
+                return False, _comment_error(response)
+            comments = response.json()
+            existing = next(
+                (c for c in comments if COMMENT_MARKER in (c.get("body") or "")), None
+            )
+            if existing or len(comments) < 100:
+                break
+        if existing:
+            response = session.patch(
+                f"{api}/repos/{repo}/issues/comments/{existing['id']}",
+                headers=headers,
+                json={"body": text},
+                timeout=15,
+            )
+            action = "Updated"
+        else:
+            response = session.post(
+                comments_url, headers=headers, json={"body": text}, timeout=15
+            )
+            action = "Posted"
+    except (requests.RequestException, ValueError) as e:
+        return False, f"PR comment not posted: {e}"
+    if response.status_code not in (200, 201):
+        return False, _comment_error(response)
+    return True, f"{action} the OpsPilot comment on pull request #{number}."
+
+
+def _comment_error(response) -> str:
+    hint = ""
+    if response.status_code in (401, 403, 404):
+        hint = (
+            " The token cannot write to pull requests: add `permissions: "
+            "pull-requests: write` to the job (pull requests from forks only get "
+            "a read-only token)."
+        )
+    return f"PR comment not posted (HTTP {response.status_code}).{hint}"
+
+
 def publish(
     result: AnalysisResult,
     *,
     write: Callable[[str], None] | None = None,
-) -> list[str]:
-    """Write the job summary, annotations and step outputs.
+    comment: bool = False,
+) -> list[tuple[bool, str]]:
+    """Write the job summary, annotations, step outputs and optional PR comment.
 
-    Returns notes about anything that could not be written (never raises for
-    I/O problems: the analysis itself already succeeded).
+    Returns (problem, message) notes. Never raises for I/O or network
+    problems: the analysis itself already succeeded.
     """
-    notes: list[str] = []
+    notes: list[tuple[bool, str]] = []
     emit = write or (lambda text: (sys.stdout.write(text), sys.stdout.flush()))
+    markdown = summary_markdown(result)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         try:
-            _append(summary, summary_markdown(result) + "\n")
+            _append(summary, markdown + "\n")
         except OSError as e:
-            notes.append(f"Could not write the job summary: {e}")
+            notes.append((True, f"Could not write the job summary: {e}"))
     for command in annotations(result):
         emit(command + "\n")
     try:
         write_outputs(step_outputs(result))
     except OSError as e:
-        notes.append(f"Could not write step outputs: {e}")
+        notes.append((True, f"Could not write step outputs: {e}"))
+    if comment:
+        posted, message = upsert_pr_comment(markdown)
+        notes.append((not posted, message))
     return notes

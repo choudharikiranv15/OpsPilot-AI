@@ -7,10 +7,16 @@ import sys
 from pathlib import Path
 
 import pytest
+import requests
 
-from opspilot.github import _escape_data, _escape_property
+from opspilot.github import (
+    COMMENT_MARKER,
+    _escape_data,
+    _escape_property,
+    upsert_pr_comment,
+)
 from tests.test_cli_e2e import diagnosis_reply, run
-from tests.test_llm import ollama_reply
+from tests.test_llm import FakeResponse, ollama_reply
 
 CRASH = (
     "Traceback (most recent call last):\n"
@@ -125,3 +131,103 @@ def test_github_outside_actions_warns(project, fake_llm, monkeypatch) -> None:
 def test_workflow_command_escaping() -> None:
     assert _escape_data("50%\nnext\r") == "50%25%0Anext%0D"
     assert _escape_property("a:b,c") == "a%3Ab%2Cc"
+
+
+# --- pull-request comment (--github-comment) ---------------------------------------
+
+
+class FakeGitHub:
+    """Minimal GitHub REST API for issue comments."""
+
+    def __init__(self, comments=None, status: int = 200, error=None):
+        self.comments = comments or []
+        self.status = status
+        self.error = error
+        self.calls: list[tuple[str, str, dict | None]] = []
+
+    def get(self, url, headers=None, timeout=0):
+        self.calls.append(("GET", url, None))
+        if self.error:
+            raise self.error
+        return FakeResponse(self.status, self.comments)
+
+    def post(self, url, headers=None, json=None, timeout=0):
+        self.calls.append(("POST", url, json))
+        return FakeResponse(201, {"id": 9})
+
+    def patch(self, url, headers=None, json=None, timeout=0):
+        self.calls.append(("PATCH", url, json))
+        return FakeResponse(200, {"id": 55})
+
+
+@pytest.fixture
+def pr_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"pull_request": {"number": 7}}), "utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setenv("GITHUB_API_URL", "https://api.github.test")
+    return event
+
+
+def test_comment_is_created_with_marker(pr_env) -> None:
+    api = FakeGitHub()
+    assert upsert_pr_comment("report", api) == (
+        True,
+        "Posted the OpsPilot comment on pull request #7.",
+    )
+    method, url, body = api.calls[-1]
+    assert method == "POST"
+    assert url == "https://api.github.test/repos/owner/repo/issues/7/comments"
+    assert body == {"body": f"{COMMENT_MARKER}\nreport"}
+
+
+def test_existing_comment_is_updated(pr_env) -> None:
+    api = FakeGitHub(
+        comments=[{"id": 1, "body": "LGTM"}, {"id": 55, "body": COMMENT_MARKER}]
+    )
+    posted, message = upsert_pr_comment("new report", api)
+    assert posted and message.startswith("Updated")
+    assert api.calls[-1][:2] == (
+        "PATCH",
+        "https://api.github.test/repos/owner/repo/issues/comments/55",
+    )
+
+
+def test_comment_skipped_outside_pull_requests(pr_env) -> None:
+    pr_env.write_text(json.dumps({"push": {}}), "utf-8")
+    api = FakeGitHub()
+    posted, message = upsert_pr_comment("report", api)
+    assert not posted and "not for a pull request" in message
+    assert api.calls == []
+
+
+def test_read_only_token_gives_a_hint(pr_env) -> None:
+    posted, message = upsert_pr_comment("report", FakeGitHub(status=403))
+    assert not posted
+    assert "HTTP 403" in message and "pull-requests: write" in message
+
+
+def test_network_errors_do_not_raise(pr_env) -> None:
+    api = FakeGitHub(error=requests.ConnectionError("offline"))
+    posted, message = upsert_pr_comment("report", api)
+    assert not posted and "offline" in message
+
+
+def test_long_reports_are_truncated(pr_env) -> None:
+    api = FakeGitHub()
+    upsert_pr_comment("x" * 70_000, api)
+    body = api.calls[-1][2]["body"]
+    assert len(body) < 61_000 and body.endswith("see the job summary._")
+
+
+def test_github_comment_from_the_cli(
+    project, fake_llm, actions_env, pr_env, monkeypatch
+) -> None:
+    api = FakeGitHub()
+    monkeypatch.setattr("opspilot.github.requests.Session", lambda: api)
+    result = run("analyze", "--stdin", "--no-llm", "--github-comment", input=CRASH)
+    assert result.exit_code == 0, result.output
+    assert "Posted the OpsPilot comment on pull request #7." in result.stderr
+    assert "KeyError: 'DATABASE_URL'" in api.calls[-1][2]["body"]
