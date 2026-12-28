@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from opspilot.agents.planner import build_user_prompt
+from opspilot.context.env import UndefinedEnv
 from opspilot.evidence import build_facts, project_relative
 
 
@@ -16,7 +17,7 @@ def facts_for(root: Path, **kwargs):
         "build_source": "build output",
         "logs": None,
         "log_source": None,
-        "undefined_env": {},
+        "undefined_env": UndefinedEnv(),
         "commits": None,
     }
     defaults.update(kwargs)
@@ -70,7 +71,7 @@ def test_build_output_facts(tmp_path):
 def test_config_and_change_facts(tmp_path):
     facts = facts_for(
         tmp_path,
-        undefined_env={"DATABASE_URL": "app/db.py"},
+        undefined_env=UndefinedEnv(required={"DATABASE_URL": "app/db.py"}),
         commits=[
             {
                 "hash": "abc1234",
@@ -193,13 +194,27 @@ def test_config_fact_prefers_names_over_paths_and_stays_bounded(tmp_path):
     few = {
         f"VAR_{i}": f"src/very/deeply/nested/directory/module_{i}.ts" for i in range(4)
     }
-    fact = facts_for(tmp_path, undefined_env=few)[0]
+    fact = facts_for(tmp_path, undefined_env=UndefinedEnv(required=few))[0]
     assert all(name in fact.text for name in few)  # names kept, paths dropped
     many = {f"VERY_LONG_VARIABLE_NAME_{i}": "src/x.ts" for i in range(20)}
-    fact = facts_for(tmp_path, undefined_env=many)[0]
+    fact = facts_for(tmp_path, undefined_env=UndefinedEnv(no_default=many))[0]
     assert len(fact.text) <= 300
     assert "VERY_LONG_VARIABLE_NAME_0" in fact.text
     assert fact.text.rstrip().endswith("more")
+
+
+def test_required_and_optional_env_vars_are_separate_facts(tmp_path):
+    env = UndefinedEnv(
+        required={"DATABASE_URL": "app/config.py"},
+        no_default={"DEBUG": "app/settings.py"},
+    )
+    required, optional = facts_for(tmp_path, undefined_env=env)
+    assert required.kind == optional.kind == "config"
+    assert "requires (it fails when they are unset)" in required.text
+    assert "DATABASE_URL (app/config.py)" in required.text
+    assert "may be optional" in optional.text
+    assert "DEBUG (app/settings.py)" in optional.text
+    assert "DEBUG" not in required.text
 
 
 # --- fixer: find/replace edits turned into real diffs ---------------------------

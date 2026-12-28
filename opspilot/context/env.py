@@ -7,6 +7,7 @@ determine names and are discarded immediately; see ``read_env_names``.
 
 import os
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ENV_FILE_CANDIDATES = (".env", ".env.local", ".env.development", ".env.production")
@@ -123,16 +124,63 @@ def parse_env_content(content: str) -> dict[str, str]:
     return env_vars
 
 
-_ENV_REFERENCE_PATTERNS = [
-    re.compile(r"process\.env\.([A-Z_][A-Z0-9_]*)"),  # Node.js
-    re.compile(r"process\.env\[['\"]([A-Z_][A-Z0-9_]*)['\"]\]"),  # Node.js
-    re.compile(r"os\.environ\[['\"]([A-Z_][A-Z0-9_]*)['\"]\]"),  # Python
-    re.compile(r"os\.environ\.get\(['\"]([A-Z_][A-Z0-9_]*)['\"]"),  # Python
-    re.compile(r"os\.getenv\(['\"]([A-Z_][A-Z0-9_]*)['\"]"),  # Python
-    re.compile(r"ENV\[['\"]([A-Z_][A-Z0-9_]*)['\"]\]"),  # Ruby
-    re.compile(r"os\.Getenv\(['\"]([A-Z_][A-Z0-9_]*)['\"]\)"),  # Go
-    re.compile(r"getenv\(['\"]([A-Z_][A-Z0-9_]*)['\"]\)"),  # PHP / C
+_NAME = r"([A-Z_][A-Z0-9_]*)"
+_Q = r"['\"]"
+
+# How code reads a variable, as (pattern, status, default_after). ``status`` is
+# REQUIRED when the read raises if the variable is unset, NO_DEFAULT when it
+# yields None/undefined/"" instead. ``default_after`` matches right after the
+# reference when the code supplies a fallback (or assigns the variable itself);
+# such references are not reported.
+REQUIRED = "required"
+NO_DEFAULT = "no_default"
+DEFAULTED = "defaulted"
+_ASSIGNED = r"\s*=(?!=)"
+_ENV_REFERENCE_PATTERNS: list[tuple[re.Pattern[str], str, re.Pattern[str] | None]] = [
+    # Node.js: process.env.X / process.env["X"], fallback with || or ??
+    (
+        re.compile(r"process\.env\." + _NAME + r"\b"),
+        NO_DEFAULT,
+        re.compile(r"\s*(?:\|\||\?\?)|" + _ASSIGNED),
+    ),
+    (
+        re.compile(r"process\.env\[" + _Q + _NAME + _Q + r"\]"),
+        NO_DEFAULT,
+        re.compile(r"\s*(?:\|\||\?\?)|" + _ASSIGNED),
+    ),
+    # Python: os.environ["X"] raises KeyError; .get()/getenv() return None
+    (
+        re.compile(r"os\.environ\[" + _Q + _NAME + _Q + r"\]"),
+        REQUIRED,
+        re.compile(_ASSIGNED),
+    ),
+    (re.compile(r"os\.environ\.setdefault\(" + _Q + _NAME + _Q), DEFAULTED, None),
+    (
+        re.compile(r"os\.(?:environ\.get|getenv)\(" + _Q + _NAME + _Q),
+        NO_DEFAULT,
+        re.compile(r"\s*,|\s*\)\s*or\b"),
+    ),
+    # Ruby: ENV.fetch("X") raises KeyError; ENV["X"] returns nil
+    (
+        re.compile(r"ENV\.fetch\(" + _Q + _NAME + _Q),
+        REQUIRED,
+        re.compile(r"\s*,|\s*\)\s*(?:\{|do\b)"),
+    ),
+    (
+        re.compile(r"ENV\[" + _Q + _NAME + _Q + r"\]"),
+        NO_DEFAULT,
+        re.compile(r"\s*(?:\|\||or\b)|" + _ASSIGNED),
+    ),
+    # Go: os.Getenv returns ""
+    (re.compile(r"os\.Getenv\(" + _Q + _NAME + _Q + r"\)"), NO_DEFAULT, None),
+    # PHP / C: getenv returns false/NULL; fallback with ?:, ?? or ||
+    (
+        re.compile(r"(?<![\w.])getenv\(" + _Q + _NAME + _Q + r"\)"),
+        NO_DEFAULT,
+        re.compile(r"\s*(?:\?:|\?\?|\|\|)"),
+    ),
 ]
+_STATUS_RANK = {REQUIRED: 0, NO_DEFAULT: 1, DEFAULTED: 2}
 _SOURCE_EXTENSIONS = {
     ".js",
     ".mjs",
@@ -169,16 +217,41 @@ MAX_SCAN_FILES = 2000
 MAX_SCAN_FILE_BYTES = 512 * 1024
 
 
-def find_env_references(project_root: str) -> dict[str, str]:
+@dataclass(frozen=True)
+class EnvReference:
+    """How a variable is read: the strongest use found, and the first file with it."""
+
+    file: str
+    status: str  # REQUIRED, NO_DEFAULT or DEFAULTED
+
+
+@dataclass
+class UndefinedEnv:
+    """Variables referenced in code but not defined in any project .env file.
+
+    ``required`` makes the code fail when unset (``os.environ["X"]``);
+    ``no_default`` is read without a fallback and may be optional
+    (``os.getenv("X")``, ``process.env.X``). Variables the code always reads
+    with a fallback are left out. Names map to the file that references them.
     """
-    Map environment variable names referenced in source code to the first
-    file (relative path) that references them.
+
+    required: dict[str, str] = field(default_factory=dict)
+    no_default: dict[str, str] = field(default_factory=dict)
+
+    def __bool__(self) -> bool:
+        return bool(self.required or self.no_default)
+
+
+def scan_env_references(project_root: str) -> dict[str, EnvReference]:
+    """
+    Map environment variable names referenced in source code to how they are
+    read (required, no default, or always with a fallback) and where.
 
     The walk prunes dependency/build directories and is bounded by depth,
     file count and file size, so it stays fast on large repositories.
     """
     root = Path(project_root).resolve()
-    found: dict[str, str] = {}
+    found: dict[str, EnvReference] = {}
     scanned = 0
     for dirpath, dirnames, filenames in os.walk(root):
         depth = len(Path(dirpath).relative_to(root).parts)
@@ -199,27 +272,43 @@ def find_env_references(project_root: str) -> dict[str, str]:
                 continue
             scanned += 1
             rel = path.relative_to(root).as_posix()
-            for pattern in _ENV_REFERENCE_PATTERNS:
-                for var in pattern.findall(content):
-                    found.setdefault(var, rel)
+            for pattern, status, default_after in _ENV_REFERENCE_PATTERNS:
+                for match in pattern.finditer(content):
+                    if default_after and default_after.match(content, match.end()):
+                        use = DEFAULTED
+                    else:
+                        use = status
+                    var = match.group(1)
+                    known = found.get(var)
+                    if known is None or _STATUS_RANK[use] < _STATUS_RANK[known.status]:
+                        found[var] = EnvReference(rel, use)
             if scanned >= MAX_SCAN_FILES:
                 return found
     return found
 
 
+def find_env_references(project_root: str) -> dict[str, str]:
+    """Names of environment variables referenced in source code -> file."""
+    return {name: ref.file for name, ref in scan_env_references(project_root).items()}
+
+
 def get_required_env_vars(project_root: str) -> list[str]:
     """Names of environment variables referenced in source code."""
-    return sorted(find_env_references(project_root))
+    return sorted(scan_env_references(project_root))
 
 
-def find_undefined_env_vars(project_root: str) -> dict[str, str]:
+def find_undefined_env_vars(project_root: str) -> UndefinedEnv:
     """
     Variables referenced in code but not defined in any project .env file,
-    mapped to the file that references them. Names only, never values.
+    split into required and read-without-default. Names only, never values.
     """
     defined = set(read_env_names(project_root))
-    return {
-        name: where
-        for name, where in sorted(find_env_references(project_root).items())
-        if name not in defined
-    }
+    result = UndefinedEnv()
+    for name, ref in sorted(scan_env_references(project_root).items()):
+        if name in defined:
+            continue
+        if ref.status == REQUIRED:
+            result.required[name] = ref.file
+        elif ref.status == NO_DEFAULT:
+            result.no_default[name] = ref.file
+    return result

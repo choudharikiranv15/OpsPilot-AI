@@ -12,6 +12,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+from opspilot.context.env import UndefinedEnv
 from opspilot.models import Fact
 from opspilot.tools import parse_build_errors
 from opspilot.tools.pattern_analysis import identify_error_patterns
@@ -77,7 +78,7 @@ def build_facts(
     build_source: str,
     logs: str | None,
     log_source: str | None,
-    undefined_env: dict[str, str],
+    undefined_env: UndefinedEnv,
     commits: list[dict] | None,
 ) -> list[Fact]:
     """Extract numbered facts from all inputs, most important kinds first."""
@@ -88,9 +89,17 @@ def build_facts(
         _build_facts(builder, build_output, build_source, root)
     if logs:
         _log_facts(builder, logs, log_source, root)
-    if undefined_env:
+    if undefined_env.required:
         builder.add(
-            "config", _undefined_env_text(undefined_env), source="source code scan"
+            "config",
+            _undefined_env_text(_REQUIRED_ENV_PREFIX, undefined_env.required),
+            source="source code scan",
+        )
+    if undefined_env.no_default:
+        builder.add(
+            "config",
+            _undefined_env_text(_NO_DEFAULT_ENV_PREFIX, undefined_env.no_default),
+            source="source code scan",
         )
     for commit in (commits or [])[:5]:
         files = ", ".join(commit.get("files", [])[:5])
@@ -104,13 +113,20 @@ def build_facts(
     return builder.facts
 
 
-def _undefined_env_text(undefined_env: dict[str, str]) -> str:
+_REQUIRED_ENV_PREFIX = (
+    "Environment variables the code requires (it fails when they are unset) "
+    "that are not defined in the project's .env files (they may still be set "
+    "at runtime): "
+)
+_NO_DEFAULT_ENV_PREFIX = (
+    "Environment variables read without a default that are not defined in the "
+    "project's .env files (they may be optional or set at runtime): "
+)
+
+
+def _undefined_env_text(prefix: str, variables: dict[str, str]) -> str:
     """Fit as many variable names as possible within the fact length limit."""
-    prefix = (
-        "Environment variables referenced in code but not defined in the project's "
-        ".env files (they may still be set at runtime): "
-    )
-    items = list(undefined_env.items())
+    items = list(variables.items())
     for with_files in (True, False):
         for count in range(len(items), 0, -1):
             shown = items[:count]

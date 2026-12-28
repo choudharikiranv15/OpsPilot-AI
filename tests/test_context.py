@@ -105,7 +105,53 @@ def test_env_reference_scan_prunes_dependency_dirs(tmp_path: Path) -> None:
         "API_URL": "src/app.ts",
         "API_KEY": "src/app.ts",
     }
-    assert find_undefined_env_vars(str(tmp_path)) == {"API_KEY": "src/app.ts"}
+    undefined = find_undefined_env_vars(str(tmp_path))
+    assert undefined.required == {}
+    assert undefined.no_default == {"API_KEY": "src/app.ts"}
+
+
+def test_env_vars_with_a_fallback_are_not_reported(tmp_path: Path) -> None:
+    (tmp_path / "config.py").write_text(
+        'DB = os.environ["DATABASE_URL"]\n'
+        'REDIS = os.getenv("REDIS_URL", "redis://localhost:6379/0")\n'
+        'LEVEL = os.environ.get("LOG_LEVEL") or "info"\n'
+        'DEBUG = os.getenv("DEBUG")\n'
+        'os.environ["SET_BY_CODE"] = "1"\n'
+        'os.environ.setdefault("TZ", "UTC")\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "app.js").write_text(
+        "const port = process.env.PORT || 3000;\n"
+        "const host = process.env.HOST ?? 'localhost';\n"
+        "if (process.env.NODE_ENV === 'production') {}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "boot.rb").write_text(
+        'key = ENV.fetch("SECRET_KEY_BASE")\n'
+        'pool = ENV.fetch("POOL", 5)\n'
+        'region = ENV["REGION"] || "eu"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "index.php").write_text(
+        "<?php $u = getenv('APP_URL') ?: 'http://x'; $k = getenv('APP_KEY');\n",
+        encoding="utf-8",
+    )
+    undefined = find_undefined_env_vars(str(tmp_path))
+    assert undefined.required == {
+        "DATABASE_URL": "config.py",
+        "SECRET_KEY_BASE": "boot.rb",
+    }
+    assert undefined.no_default == {
+        "APP_KEY": "index.php",
+        "DEBUG": "config.py",
+        "NODE_ENV": "app.js",
+    }
+
+
+def test_strongest_use_of_an_env_var_wins(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text('x = os.getenv("API_KEY", "")\n', encoding="utf-8")
+    (tmp_path / "b.py").write_text('y = os.environ["API_KEY"]\n', encoding="utf-8")
+    assert find_undefined_env_vars(str(tmp_path)).required == {"API_KEY": "b.py"}
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")

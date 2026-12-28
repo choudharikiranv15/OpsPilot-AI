@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- Environment variables that the code reads with a fallback (`os.getenv("X", "default")`, `os.environ.get("X") or ...`, `process.env.X || ...`, `ENV.fetch("X", ...)`, `getenv('X') ?: ...`) or sets itself are no longer reported as undefined. The others are reported as two facts: variables the code cannot run without (`os.environ["X"]`, `ENV.fetch("X")`) and variables read without a default, which may be optional.
+
 ## [0.2.0] - 2026-12-28
 
 A substantial rework based on an end-to-end audit. Focus: correctness, privacy, and honest output.

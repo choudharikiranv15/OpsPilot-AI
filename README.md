@@ -9,7 +9,7 @@
 
 You point it at a failure (build output, a stack trace, or log files), and OpsPilot:
 
-1. **Extracts facts deterministically** (no AI): error lines, grouped compiler errors with counts and locations, stack frames in your code, environment variables your code uses but your `.env` doesn't define, and optionally recent commits. Each fact gets an ID (`F1`, `F2`, ...).
+1. **Extracts facts deterministically** (no AI): error lines, grouped compiler errors with counts and locations, stack frames in your code, environment variables your code reads without a fallback but your `.env` doesn't define (the ones the code cannot run without are listed separately), and optionally recent commits. Each fact gets an ID (`F1`, `F2`, ...).
 2. **Asks your chosen LLM** for up to three root-cause hypotheses. Each one **must cite the facts it relies on**. Citations are checked, and a hypothesis that cites nothing is marked as a guess.
 3. **Optionally proposes dry-run patches** for files the evidence points to. The model describes the change; OpsPilot matches it against your real file, builds the diff itself, and checks it with `git apply --check`. **OpsPilot never modifies your files.**
 
@@ -108,8 +108,8 @@ Observed facts (extracted directly, no AI)
   F2 [log_error] logs/app.log: ERROR GET /api/orders failed with status 503
   F5 [log_error] logs/app.log: ERROR psycopg2.OperationalError: connection refused to db:5432
   F7 [stack_frame] logs: Stack frame at app/main.py:42
-  F8 [config] source code scan: Environment variables referenced in code but not defined in the
-     project's .env files (they may still be set at runtime): DATABASE_URL (app/main.py)
+  F8 [config] source code scan: Environment variables read without a default that are not defined
+     in the project's .env files (they may be optional or set at runtime): DATABASE_URL (app/main.py)
 
 Diagnosis (AI-generated)
 The application is experiencing timeouts and database connection errors, possibly due to issues
