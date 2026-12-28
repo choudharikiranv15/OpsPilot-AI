@@ -122,6 +122,7 @@ def run_analysis(
             options.suggest_fixes
             and top is not None
             and top.supported
+            and top.specific
             and top.confidence >= options.min_confidence
         ):
             progress("Proposing dry-run fixes")

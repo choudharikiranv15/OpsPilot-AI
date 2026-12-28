@@ -140,7 +140,7 @@ On a real TypeScript project with 140 compiler errors, the facts lead with `140 
 | Section | Produced by | How much to trust it |
 |---|---|---|
 | **Observed facts** | Deterministic parsing | Exactly what is in your inputs |
-| **Diagnosis** | The LLM | A hypothesis. Check the cited facts. "Cites no extracted fact" means it is a guess. |
+| **Diagnosis** | The LLM | A hypothesis. Check the cited facts. "Cites no extracted fact" means it is a guess. "Unspecified ... problem" means the model named only a category, even when asked again; no patch is proposed for it. |
 | **Suggested next checks** | The LLM | Read-only checks to confirm the cause. Review before running. |
 | **Dry-run patches** | The LLM, then checked | A patch that "applies cleanly" matches your current file, but that doesn't make it correct: in our tests with `llama3`, 5/5 patches applied and 3/5 actually fixed the problem. Review before applying. If the model's change can't be matched to your file, it is hidden unless you use `--verbose`. |
 

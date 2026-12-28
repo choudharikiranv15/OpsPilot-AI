@@ -477,3 +477,101 @@ def test_run_streaming_keeps_only_tail(tmp_path) -> None:
     assert code == 0
     assert "END" in tail and len(tail) <= 100
     assert "".join(seen).count("x") == 5000  # everything was shown live
+
+
+# --- vague causes ---------------------------------------------------------------------
+
+
+def test_is_vague_cause() -> None:
+    from opspilot.agents.planner import is_vague_cause
+
+    for vague in (
+        "configuration",
+        "Configuration issue",
+        "code_bug",
+        "DB error",
+        "",
+        "unknown",
+    ):
+        assert is_vague_cause(vague), vague
+    for specific in (
+        "DATABASE_URL is not set in the container",
+        "Redis is unreachable",
+        "Missing dependency redis",
+    ):
+        assert not is_vague_cause(specific), specific
+
+
+def test_category_only_cause_is_asked_again(project, fake_llm) -> None:
+    vague = diagnosis_reply(
+        hypotheses=[
+            {
+                "cause": "configuration",
+                "category": "configuration",
+                "confidence": 0.9,
+                "evidence": ["F1"],
+            }
+        ]
+    )
+    fake_llm.queue += [
+        ollama_reply(vague),
+        ollama_reply(diagnosis_reply()),
+        ollama_reply({"suggestions": []}),
+    ]
+    result = run("analyze", "--json")
+    assert result.exit_code == 0, result.output
+    top = json.loads(result.stdout)["diagnosis"]["hypotheses"][0]
+    assert top["cause"].startswith("Redis is unreachable") and top["specific"]
+    assert "named only a category" in prompts(fake_llm)[1]
+    assert len(fake_llm.posts) == 3
+
+
+def test_cause_that_stays_vague_is_labelled_and_gets_no_patch(
+    project, fake_llm
+) -> None:
+    vague = diagnosis_reply(
+        hypotheses=[
+            {
+                "cause": "Configuration issue",
+                "category": "configuration",
+                "confidence": 0.95,
+                "evidence": ["F1"],
+            },
+            {
+                "cause": "Redis is unreachable",
+                "category": "database",
+                "confidence": 0.5,
+                "evidence": ["F2"],
+            },
+        ]
+    )
+    fake_llm.queue += [ollama_reply(vague), ollama_reply(vague)]
+    result = run("analyze", "--json")
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    first, second = data["diagnosis"]["hypotheses"]
+    assert first["cause"] == "Redis is unreachable"  # specific ranks first
+    assert second["cause"] == (
+        "Unspecified configuration problem (the model named only a category)"
+    )
+    assert second["specific"] is False
+    assert len(fake_llm.posts) == 2  # diagnosis + one retry
+
+
+def test_vague_top_cause_gets_no_patch(project, fake_llm) -> None:
+    vague = diagnosis_reply(
+        hypotheses=[
+            {
+                "cause": "configuration",
+                "category": "configuration",
+                "confidence": 0.95,
+                "evidence": ["F1"],
+            }
+        ]
+    )
+    fake_llm.queue += [ollama_reply(vague), ollama_reply(vague)]
+    result = run("analyze", "--json")
+    assert result.exit_code == 0, result.output
+    top = json.loads(result.stdout)["diagnosis"]["hypotheses"][0]
+    assert top["supported"] and not top["specific"]
+    assert len(fake_llm.posts) == 2  # no fix request for a category-only cause

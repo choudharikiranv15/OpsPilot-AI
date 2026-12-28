@@ -7,6 +7,7 @@ import re
 
 from pydantic import BaseModel, Field, field_validator
 
+from opspilot.exceptions import LLMError
 from opspilot.llm import LLMRouter, complete_structured
 from opspilot.models import Diagnosis, Fact, Hypothesis
 
@@ -158,11 +159,77 @@ def build_user_prompt(facts: list[Fact], project_summary: dict) -> str:
 _FACT_ID = re.compile(r"F\d+", re.I)
 
 
+# Words that add nothing to a category: "configuration issue" is still only a category.
+_FILLER_WORDS = {
+    "issue",
+    "issues",
+    "error",
+    "errors",
+    "problem",
+    "problems",
+    "failure",
+    "failures",
+    "bug",
+    "bugs",
+    "fault",
+    "related",
+    "the",
+    "a",
+    "an",
+}
+_NO_CAUSE = {"unknown", "other", "none", "n/a", "na", "unclear", "misc"}
+
+
+def is_vague_cause(cause: str) -> bool:
+    """True when a cause names only a category (e.g. "configuration") or nothing."""
+    words = [w for w in re.split(r"[\s_\-/|,.:;()]+", (cause or "").lower()) if w]
+    words = [w for w in words if w not in _FILLER_WORDS]
+    if not words:
+        return True
+    joined = "_".join(words)
+    return (
+        joined in CATEGORIES
+        or joined in _CATEGORY_SYNONYMS
+        or (len(words) == 1 and words[0] in _NO_CAUSE)
+    )
+
+
+def _vague_count(diagnosis: _LLMDiagnosis) -> int:
+    return sum(is_vague_cause(h.cause) for h in diagnosis.hypotheses[:3])
+
+
+def _ask_for_specific_causes(
+    router: LLMRouter, user: str, raw: _LLMDiagnosis
+) -> _LLMDiagnosis:
+    """One extra request when a cause is only a category; keep the first reply if
+    the second is no better."""
+    vague = [
+        f"hypothesis {i} ({h.cause!r})"
+        for i, h in enumerate(raw.hypotheses[:3], 1)
+        if is_vague_cause(h.cause)
+    ]
+    if not vague:
+        return raw
+    retry = (
+        f"{user}\n\nIn your previous reply the cause of {', '.join(vague)} named only "
+        "a category. Every cause must state the specific problem: the file, setting, "
+        "package, service or error code involved, as shown by the facts. Reply again "
+        "with ONLY one JSON object that follows the required format."
+    )
+    try:
+        second = complete_structured(router, SYSTEM_PROMPT, retry, _LLMDiagnosis)
+    except LLMError:
+        return raw
+    if second.hypotheses and _vague_count(second) < _vague_count(raw):
+        return second
+    return raw
+
+
 def diagnose(facts: list[Fact], project_summary: dict, router: LLMRouter) -> Diagnosis:
     """Ask the model for hypotheses and keep only citations of real facts."""
-    raw = complete_structured(
-        router, SYSTEM_PROMPT, build_user_prompt(facts, project_summary), _LLMDiagnosis
-    )
+    user = build_user_prompt(facts, project_summary)
+    raw = complete_structured(router, SYSTEM_PROMPT, user, _LLMDiagnosis)
+    raw = _ask_for_specific_causes(router, user, raw)
     valid_ids = {f.id for f in facts}
     hypotheses = []
     for h in raw.hypotheses[:3]:
@@ -172,16 +239,22 @@ def diagnose(facts: list[Fact], project_summary: dict, router: LLMRouter) -> Dia
                 fid = match.upper()
                 if fid in valid_ids and fid not in cited:
                     cited.append(fid)
+        category = normalize_category(h.category)
+        cause = h.cause.strip()
+        if is_vague_cause(cause):
+            area = "" if category == "other" else category.replace("_", " ") + " "
+            cause = f"Unspecified {area}problem (the model named only a category)"
         hypotheses.append(
             Hypothesis(
-                cause=h.cause,
-                category=normalize_category(h.category),
+                cause=cause,
+                category=category,
                 confidence=h.confidence,
                 evidence=cited,
                 supported=bool(cited),
+                specific=not is_vague_cause(h.cause),
             )
         )
-    hypotheses.sort(key=lambda h: (h.supported, h.confidence), reverse=True)
+    hypotheses.sort(key=lambda h: (h.supported, h.specific, h.confidence), reverse=True)
     return Diagnosis(
         summary=raw.summary,
         hypotheses=hypotheses,

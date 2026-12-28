@@ -49,6 +49,9 @@ class Hypothesis(BaseModel):
     supported: bool = Field(
         default=False, description="True when it cites at least one real fact"
     )
+    specific: bool = Field(
+        default=True, description="False when the model named only a category"
+    )
 
 
 class Diagnosis(BaseModel):
