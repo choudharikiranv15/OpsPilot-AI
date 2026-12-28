@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- A Python traceback in a log no longer produces an empty "ERROR Traceback (most recent call last):" fact. The header is folded into the exception line that ends the traceback, so a repeated error is counted once instead of appearing as two unrelated facts.
 - `go test` failures produced no facts (Go prints `--- FAIL:` and `FAIL`, which the error-line matcher missed). Failing tests are now reported with a summary fact and one fact per `t.Error`/`t.Fatal` message, linked to the test file; subtests, `-v` output and panics inside tests are handled, and compile errors in tests stay `build_error`.
 - Environment variables that the code reads with a fallback (`os.getenv("X", "default")`, `os.environ.get("X") or ...`, `process.env.X || ...`, `ENV.fetch("X", ...)`, `getenv('X') ?: ...`) or sets itself are no longer reported as undefined. The others are reported as two facts: variables the code cannot run without (`os.environ["X"]`, `ENV.fetch("X")`) and variables read without a default, which may be optional.
 

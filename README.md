@@ -104,28 +104,33 @@ A service log with Redis timeouts, an HTTP 503 and a refused Postgres connection
 
 ```text
 Observed facts (extracted directly, no AI)
-  F1 [log_error] logs/app.log: ERROR redis.exceptions.TimeoutError: Timeout reading from socket
-  F2 [log_error] logs/app.log: ERROR GET /api/orders failed with status 503
-  F5 [log_error] logs/app.log: ERROR psycopg2.OperationalError: connection refused to db:5432
-  F7 [stack_frame] logs: Stack frame at app/main.py:42
-  F8 [config] source code scan: Environment variables read without a default that are not defined
+  F1 [log_error] logs/app.log: ERROR GET /api/orders failed with status 503
+  F2 [log_error x2] logs/app.log: ERROR redis.exceptions.TimeoutError: Timeout reading from socket
+  F3 [log_error] logs/app.log: ERROR psycopg2.OperationalError: connection refused to db:5432
+  F4 [log_summary] logs: Log summary: HTTP status codes 503×1; 4 timeout mentions; database/cache
+     errors: redis.exceptions.TimeoutError, psycopg2.OperationalError; 1 stack trace markers
+  F5 [stack_frame] logs: Stack frame at app/main.py:42
+  F6 [config] source code scan: Environment variables read without a default that are not defined
      in the project's .env files (they may be optional or set at runtime): DATABASE_URL (app/main.py)
 
 Diagnosis (AI-generated)
-The application is experiencing timeouts and database connection errors, possibly due to issues
-with Redis or PostgreSQL.
-  1. Redis connection timeout  (resource_exhaustion, model confidence 0.80)
-     cites F1, F4
-  2. Database connection refused  (database, model confidence 0.60)
-     cites F5
-  3. Flask API endpoint failed with status 503  (code_bug, model confidence 0.40)
+A Flask-based application is experiencing errors with its database and cache layers, resulting in
+HTTP status code 503.
+  1. Database connection refused  (resource_exhaustion, model confidence 0.80)
+     cites F3
+  2. Redis timeout  (dependency, model confidence 0.60)
      cites F2
+  3. Missing or incorrect DATABASE_URL environment variable  (configuration, model confidence 0.50)
+     cites F1, F4, F6
 
 Suggested next checks (review before running)
-  - Check Redis connection settings and monitor Redis metrics; Check PostgreSQL connection
-    settings and query logs for any errors or slow queries
+  - Check the DATABASE_URL environment variable is set correctly; Verify that the database service
+    is running and accepting connections; Inspect the Redis configuration for any issues.
 
-LLM: ollama (llama3, local) · 2 request(s) · 0 value(s) redacted · 55.1s
+1 proposed patch(es) could not be applied safely to your files and are hidden (see --verbose,
+--json or -o report.md).
+
+LLM: ollama (llama3, local) · 2 request(s) · 0 value(s) redacted · 79.1s
 ```
 
 On a real TypeScript project with 140 compiler errors, the facts lead with `140 errors in 15 files; by code: TS1117 x106, ...; most affected files: src/i18n.ts (106)`, which points straight at the main problem.

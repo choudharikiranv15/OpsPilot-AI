@@ -357,11 +357,34 @@ def _build_facts(builder: FactBuilder, output: str, source: str, root: Path) -> 
     _frame_facts(builder, output, source, root)
 
 
+_TRACEBACK = re.compile(r"Traceback \(most recent call last\):?")
+
+
 def _log_facts(builder: FactBuilder, logs: str, source: str | None, root: Path) -> None:
     unique: OrderedDict[str, tuple[str, str, int]] = OrderedDict()
     current = source or "logs"
+
+    def add(text: str) -> None:
+        key = _VOLATILE.sub("#", text)
+        _, _, count = unique.pop(key, ("", "", 0))
+        unique[key] = (text, current, count + 1)  # re-insert: most recent last
+
+    # A Python traceback header says nothing by itself: keep it until the
+    # exception line that ends the traceback and report that line instead,
+    # with the header's prefix (e.g. "ERROR ").
+    pending: tuple[str, str] | None = None
     for raw in logs.splitlines():
-        header = _SECTION.match(raw.strip())
+        stripped = raw.strip()
+        header = _SECTION.match(stripped)
+        if pending is not None:
+            if not stripped or raw[:1].isspace():
+                continue  # frames, source lines, carets
+            header_text, prefix = pending
+            pending = None
+            if not header and not _TIMESTAMP.match(raw):
+                add(prefix + stripped)
+                continue
+            add(header_text)  # the traceback ended without an exception line
         if header:
             current = header.group(1)
             continue
@@ -370,9 +393,13 @@ def _log_facts(builder: FactBuilder, logs: str, source: str | None, root: Path) 
         text = _TIMESTAMP.sub("", raw).strip()
         if not text:
             continue
-        key = _VOLATILE.sub("#", text)
-        _, _, count = unique.pop(key, ("", "", 0))
-        unique[key] = (text, current, count + 1)  # re-insert: most recent last
+        traceback = _TRACEBACK.search(text)
+        if traceback:
+            pending = (text, text[: traceback.start()])
+            continue
+        add(text)
+    if pending is not None:
+        add(pending[0])
     for text, where, count in list(unique.values())[-MAX_LOG_FACTS:]:
         builder.add("log_error", text, source=where, count=count)
 

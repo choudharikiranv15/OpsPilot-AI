@@ -39,6 +39,47 @@ def test_log_errors_are_deduplicated_with_counts_and_timestamps_removed(tmp_path
     ]
 
 
+def test_traceback_header_is_folded_into_its_exception(tmp_path):
+    logs = (
+        "2026-11-20 10:05:12 ERROR redis.exceptions.TimeoutError: Timeout\n"
+        "2026-11-20 10:05:14 ERROR Traceback (most recent call last):\n"
+        '  File "app/main.py", line 42, in handler\n'
+        "    order = cache.get(key)\n"
+        "            ^^^^^^^^^^^^^^\n"
+        "redis.exceptions.TimeoutError: Timeout\n"
+        "2026-11-20 10:06:00 INFO recovered\n"
+    )
+    facts = [f for f in facts_for(tmp_path, logs=logs) if f.kind == "log_error"]
+    assert [(f.text, f.count) for f in facts] == [
+        ("ERROR redis.exceptions.TimeoutError: Timeout", 2)
+    ]
+
+
+def test_chained_and_unfinished_tracebacks(tmp_path):
+    logs = (
+        "Traceback (most recent call last):\n"
+        '  File "a.py", line 1, in <module>\n'
+        "KeyError: 'user'\n"
+        "\n"
+        "During handling of the above exception, another exception occurred:\n"
+        "\n"
+        "Traceback (most recent call last):\n"
+        '  File "a.py", line 3, in <module>\n'
+        "RuntimeError: lookup failed\n"
+        "2026-11-20 10:00:00 ERROR Traceback (most recent call last):\n"
+        '  File "b.py", line 9, in run\n'
+        "2026-11-20 10:00:01 ERROR worker died\n"
+        "ERROR Traceback (most recent call last):\n"
+    )
+    texts = [f.text for f in facts_for(tmp_path, logs=logs) if f.kind == "log_error"]
+    assert texts == [
+        "KeyError: 'user'",
+        "RuntimeError: lookup failed",
+        "ERROR worker died",
+        "ERROR Traceback (most recent call last):",  # cut off: header is all we have
+    ]
+
+
 def test_info_lines_are_not_facts(tmp_path):
     facts = facts_for(tmp_path, logs="INFO all good\nDEBUG cache warm\n")
     assert [f for f in facts if f.kind == "log_error"] == []
