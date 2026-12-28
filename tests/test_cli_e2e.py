@@ -4,51 +4,20 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from opspilot.cli import app
-from tests.conftest import CANARY, assert_no_canary
-from tests.test_llm import PROVIDER_KEY_VARS, FakeSession, ollama_reply
+from tests.conftest import APP_MAIN, CANARY, assert_no_canary
+from tests.test_llm import FakeSession, ollama_reply
 
-APP_MAIN = (
-    "import os\n"
-    "\n"
-    "import redis\n"
-    "\n"
-    'cache = redis.Redis.from_url(os.environ["REDIS_URL"])\n'
-    'DATABASE_URL = os.getenv("DATABASE_URL")\n'
-    "\n"
-    "\n"
-    "def handler(key):\n"
-    "    order = cache.get(key)\n"
-    "    return order\n"
-)
 TIMEOUT_EDIT = {
     "file": "app/main.py",
     "find": 'cache = redis.Redis.from_url(os.environ["REDIS_URL"])',
     "replace": 'cache = redis.Redis.from_url(os.environ["REDIS_URL"], socket_timeout=5)',
     "rationale": "add a socket timeout",
 }
-
-
-@pytest.fixture
-def project(sample_project: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    # Normalise line endings so patch checks behave the same on every OS.
-    (sample_project / "app" / "main.py").write_bytes(APP_MAIN.encode())
-    for var in PROVIDER_KEY_VARS:
-        monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("OPSPILOT_CONFIG_FILE", str(sample_project / "no-config.env"))
-    return sample_project
-
-
-@pytest.fixture
-def fake_llm(monkeypatch: pytest.MonkeyPatch) -> FakeSession:
-    session = FakeSession()
-    monkeypatch.setattr("opspilot.llm.make_session", lambda: session)
-    return session
 
 
 def diagnosis_reply(**overrides) -> dict:
