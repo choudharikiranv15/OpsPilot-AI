@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-28
+
+More accurate facts and safer suggestions.
+
 ### Changed
 
 - **Severity is estimated from the content.** It used to be P1 for any failing build or command output. Now out-of-memory errors or more than 10 HTTP 5xx responses give P0; database or connection errors, more than 5 HTTP 5xx responses or a crashed program give P1; a failed build or test run, any HTTP 5xx or many timeouts give P2; anything else P3. The most severe signal from command output and logs wins, and its reason is shown next to the label (`severity_reason` in `--json`).
@@ -88,5 +92,6 @@ A substantial rework based on an end-to-end audit. Focus: correctness, privacy, 
 
 Initial PyPI releases of `opspilot-ai`: the `analyze` command with planner, verifier and fixer LLM agents, multi-provider fallback (Ollama, Gemini, OpenRouter, HuggingFace), production log fetching, deployment correlation, and severity classification.
 
-[Unreleased]: https://github.com/choudharikiranv15/OpsPilot-AI/compare/v0.2.0...main
+[Unreleased]: https://github.com/choudharikiranv15/OpsPilot-AI/compare/v0.2.1...main
+[0.2.1]: https://github.com/choudharikiranv15/OpsPilot-AI/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/choudharikiranv15/OpsPilot-AI/releases/tag/v0.2.0
