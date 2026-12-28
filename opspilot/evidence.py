@@ -14,7 +14,7 @@ from typing import Any
 
 from opspilot.context.env import UndefinedEnv
 from opspilot.models import Fact
-from opspilot.tools import parse_build_errors
+from opspilot.tools import classify_output, parse_build_errors
 from opspilot.tools.pattern_analysis import identify_error_patterns
 
 MAX_LOG_FACTS = 25
@@ -175,7 +175,11 @@ def _diagnostics(output: str) -> list[dict]:
 
 
 def _diagnostic_facts(
-    builder: FactBuilder, diagnostics: list[dict], source: str, root: Path
+    builder: FactBuilder,
+    diagnostics: list[dict],
+    source: str,
+    root: Path,
+    kind: str = "build_error",
 ) -> None:
     """Group located compiler diagnostics by (code, message), most frequent first."""
     groups: OrderedDict[tuple[str, str], list[dict]] = OrderedDict()
@@ -197,7 +201,7 @@ def _diagnostic_facts(
     )
     if len(diagnostics) > 1:
         builder.add(
-            "build_error",
+            kind,
             f"{len(diagnostics)} errors in {len(per_file)} files"
             + (f"; by code: {top_codes}" if top_codes else "")
             + f"; most affected files: {top_files}",
@@ -212,7 +216,7 @@ def _diagnostic_facts(
         rel = project_relative(first["file"], root)
         where = files[0] if len(files) == 1 else f"{len(files)} files, e.g. {files[0]}"
         builder.add(
-            "build_error",
+            kind,
             f"{code + ': ' if code else ''}{first['msg'].strip()} "
             f"(in {where}, first at line {first['line']})",
             source=source,
@@ -222,27 +226,33 @@ def _diagnostic_facts(
     hidden = len(ranked) - (MAX_BUILD_FACTS - 1)
     if hidden > 0:
         builder.add(
-            "build_error",
+            kind,
             f"{hidden} further distinct error message(s) not listed",
             source=source,
         )
 
 
+_OUTPUT_KIND = {
+    "build": "build_error",
+    "runtime": "runtime_error",
+    "test": "test_failure",
+}
+
+
 def _build_facts(builder: FactBuilder, output: str, source: str, root: Path) -> None:
     diagnostics = _diagnostics(output)
+    kind = _OUTPUT_KIND[classify_output(output, has_diagnostics=bool(diagnostics))]
     if diagnostics:
-        _diagnostic_facts(builder, diagnostics, source, root)
+        _diagnostic_facts(builder, diagnostics, source, root, kind)
         _frame_facts(builder, output, source, root)
         return
     parsed = parse_build_errors(output)
     for error in parsed.get("errors", [])[:MAX_BUILD_FACTS]:
         label = error.get("error_class") or error.get("type", "error")
-        builder.add(
-            "build_error", f"{label}: {error.get('message', '')}", source=source
-        )
+        builder.add(kind, f"{label}: {error.get('message', '')}", source=source)
     if not parsed.get("errors"):
         for line in _error_lines(output)[-MAX_BUILD_FACTS:]:
-            builder.add("build_error", line, source=source)
+            builder.add(kind, line, source=source)
     _frame_facts(builder, output, source, root)
 
 

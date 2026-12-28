@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **Errors from command output are labelled by what failed.** Facts from `run`, `--stdin`, `--error` and `--build-cmd` output have the kind `runtime_error` (exception, panic, crash), `test_failure` (failing test run) or `build_error` (compiler, bundler, package manager) instead of always `build_error`. The `--json` fields are unchanged (`schema_version` stays `"1"`), but `kind` has the two new values.
+
 ### Fixed
 
 - Environment variables that the code reads with a fallback (`os.getenv("X", "default")`, `os.environ.get("X") or ...`, `process.env.X || ...`, `ENV.fetch("X", ...)`, `getenv('X') ?: ...`) or sets itself are no longer reported as undefined. The others are reported as two facts: variables the code cannot run without (`os.environ["X"]`, `ENV.fetch("X")`) and variables read without a default, which may be optional.

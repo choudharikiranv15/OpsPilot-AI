@@ -82,6 +82,59 @@ def parse_build_errors(build_output: str) -> dict:
     }
 
 
+# What kind of failure some command/build output shows. Checked in this order:
+# test-runner summaries, then crash markers (stack traces, panics), then
+# build-tool markers; a bare exception line without any of these is a runtime
+# error, anything else a build error.
+_TEST_MARKERS = re.compile(
+    r"^FAILED \S+::|short test summary info|^=+ .*\b\d+ failed\b"  # pytest
+    r"|^FAILED \((?:failures|errors)=\d+"  # unittest
+    r"|^Tests?:\s.*\b\d+ failed|^Test Suites:\s.*\b\d+ failed"  # jest/vitest
+    r"|^\s*\d+ failing\b"  # mocha
+    r"|^--- FAIL: |^FAIL\s+\S+"  # go test
+    r"|test result: FAILED"  # cargo test
+    r"|Tests run: \d+, Failures: \d+, Errors: \d+.*(?:Failures: [1-9]|Errors: [1-9])",
+    re.M,
+)
+_CRASH_MARKERS = re.compile(
+    r"Traceback \(most recent call last\)"
+    r"|^\s+at \S.*\((?:[^()\s]+:\d+(?::\d+)?|native|Native Method|Unknown Source)\)"
+    r"|^\s+at (?:async )?[^\s(]+:\d+:\d+$"  # JS frame without a function name
+    r"|\bpanic: |^goroutine \d+ \[|panicked at"  # Go / Rust
+    r"|Segmentation fault|core dumped|Fatal Python error"
+    r"|Exception in thread |Unhandled(?:PromiseRejection| exception)",
+    re.M,
+)
+_BUILD_MARKERS = re.compile(
+    r"error TS\d+|\bTS-?\d{4,}\b|X \[ERROR\]|^npm (?:ERR!|error)|error\[E\d{4}\]"
+    r"|BUILD FAIL(?:ED|URE)|Build failed|Compilation failed|COMPILATION ERROR"
+    r"|Failed to compile|Module not found|Module build failed|^ERROR in "
+    r"|make(?:\[\d+\])?: \*\*\*|could not compile|Failed to execute goal"
+    r"|Could not find a version that satisfies|No matching distribution"
+    r"|ResolutionImpossible|ERESOLVE",
+    re.M,
+)
+_EXCEPTION_LINE = re.compile(r"\b(?:[a-z_]\w*\.)*[A-Z]\w*(?:Error|Exception):")
+
+
+def classify_output(output: str, has_diagnostics: bool = False) -> str:
+    """Classify failing command output as ``test``, ``runtime`` or ``build``.
+
+    ``has_diagnostics`` is True when located compiler diagnostics were found.
+    """
+    if _TEST_MARKERS.search(output):
+        return "test"
+    if has_diagnostics:
+        return "build"
+    if _CRASH_MARKERS.search(output):
+        return "runtime"
+    if _BUILD_MARKERS.search(output):
+        return "build"
+    if _EXCEPTION_LINE.search(output):
+        return "runtime"
+    return "build"
+
+
 def collect_evidence(context: dict) -> dict:
     """
     Heuristic error statistics for the build output and logs in ``context``.

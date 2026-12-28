@@ -13,8 +13,17 @@ from pydantic import BaseModel, Field
 SCHEMA_VERSION = "1"
 
 FactKind = Literal[
-    "build_error", "log_error", "stack_frame", "log_summary", "config", "change"
+    "build_error",  # compiler, bundler or package-manager errors
+    "runtime_error",  # a program crashed: exceptions, panics, segfaults
+    "test_failure",  # output of a failing test run
+    "log_error",
+    "stack_frame",
+    "log_summary",
+    "config",
+    "change",
 ]
+# Fact kinds for errors taken from command, build or pasted output.
+OUTPUT_ERROR_KINDS = ("build_error", "runtime_error", "test_failure")
 
 
 class Fact(BaseModel):

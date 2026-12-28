@@ -217,6 +217,53 @@ def test_required_and_optional_env_vars_are_separate_facts(tmp_path):
     assert "DEBUG" not in required.text
 
 
+@pytest.mark.parametrize(
+    ("output", "kind"),
+    [
+        (
+            'Traceback (most recent call last):\n  File "app/main.py", line 1\n'
+            "KeyError: 'DATABASE_URL'\n",
+            "runtime_error",
+        ),
+        ("KeyError: 'DATABASE_URL'\n", "runtime_error"),
+        (
+            "TypeError: x is not a function\n    at Object.<anonymous> "
+            "(/app/index.js:3:5)\nnpm ERR! code ELIFECYCLE\n",
+            "runtime_error",
+        ),
+        (
+            "panic: runtime error: index out of range\n\ngoroutine 1 [running]:\n",
+            "runtime_error",
+        ),
+        (
+            "FAILED tests/test_a.py::test_x - AssertionError: assert 1 == 2\n"
+            "==== 1 failed, 3 passed in 0.12s ====\n",
+            "test_failure",
+        ),
+        (
+            "FAIL src/sum.test.js\n  expect(received).toBe(expected)\n"
+            "Tests:       1 failed, 2 passed, 3 total\n",
+            "test_failure",
+        ),
+        (TSC_OUTPUT, "build_error"),
+        (
+            "npm ERR! code ERESOLVE\nnpm ERR! ERESOLVE unable to resolve tree\n",
+            "build_error",
+        ),
+        (
+            "ERROR in ./src/index.js\nModuleNotFoundError: Module not found: "
+            "Error: Can't resolve './missing'\n",
+            "build_error",
+        ),
+        ("make: *** [all] Error 1\n", "build_error"),
+    ],
+)
+def test_output_errors_are_labelled_by_what_failed(tmp_path, output, kind):
+    facts = facts_for(tmp_path, build_output=output, build_source="command output")
+    errors = [f for f in facts if f.kind != "stack_frame"]
+    assert errors and {f.kind for f in errors} == {kind}
+
+
 # --- fixer: find/replace edits turned into real diffs ---------------------------
 
 

@@ -25,7 +25,7 @@ from opspilot.context.production_logs import auto_detect_and_fetch
 from opspilot.evidence import build_facts
 from opspilot.llm import LLMRouter
 from opspilot.memory import find_similar_issues, save_memory
-from opspilot.models import AnalysisResult, LLMUsage
+from opspilot.models import OUTPUT_ERROR_KINDS, AnalysisResult, LLMUsage
 from opspilot.tools import collect_evidence
 
 log = logging.getLogger("opspilot.pipeline")
@@ -101,7 +101,7 @@ def run_analysis(
         seen_before=find_similar_issues(root, evidence) if evidence else [],
     )
 
-    if not any(f.kind in ("build_error", "log_error") for f in facts):
+    if not any(f.kind in (*OUTPUT_ERROR_KINDS, "log_error") for f in facts):
         warnings.append(
             "No error output was found. Pass the failing output with --error, "
             "--stdin, --build-cmd or --log-source."

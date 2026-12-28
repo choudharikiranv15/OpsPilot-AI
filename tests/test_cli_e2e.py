@@ -290,7 +290,7 @@ def test_stdin_input(project, fake_llm) -> None:
     data = json.loads(result.stdout)
     assert "stdin" in data["inputs"]
     assert any(
-        f["kind"] == "build_error" and "No module named" in f["text"]
+        f["kind"] == "runtime_error" and "No module named" in f["text"]
         for f in data["facts"]
     )
 
