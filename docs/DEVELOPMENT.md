@@ -65,19 +65,19 @@ python scripts/eval_diagnosis.py --model llama3.2
 python scripts/eval_diagnosis.py --markdown results.md
 ```
 
-Results from 2026-11-23 (local Ollama, Windows laptop, CPU):
+Results with local Ollama on a Windows laptop (whether Ollama ran on the CPU or the laptop's GPU was not recorded, so treat the times as rough). Model output varies between runs, so the table gives the range over the runs on 2026-11-23 and 2026-12-28; times are from the latest run:
 
 | Model | Schema-valid | Cites a real fact | Category accuracy | Median time/case |
 |---|---|---|---|---|
-| `llama3.2` (3B) | 12/12 | 12/12 | 9/12 | ~8 s |
-| `llama3` (8B) | 12/12 | 12/12 | 10-11/12 | ~18 s |
+| `llama3.2` (3B) | 12/12 | 12/12 | 9-10/12 | ~8 s |
+| `llama3` (8B) | 12/12 | 12/12 | 10-11/12 | ~22 s |
 
-`--fixes` evaluates proposed patches on five small broken projects (Python, JavaScript, TypeScript): does a patch apply, and does the patched file contain a correct fix? With `llama3`, on 2026-11-30:
+`--fixes` evaluates proposed patches on five small broken projects (Python, JavaScript, TypeScript): does a patch apply, and does the patched file contain a correct fix? With `llama3`, over runs from 2026-11-30 to 2026-12-28:
 
 | Fixer | Patch applies | Patch fixes it |
 |---|---|---|
 | Model writes unified diffs (before) | 0/5 | 0/5 |
-| Model writes find/replace edits; OpsPilot builds the diff (now) | 5/5 | 3/5 |
+| Model writes find/replace edits; OpsPilot builds the diff (now) | 4-5/5 | 2-4/5 |
 
 These sets are small: they are regression checks, not benchmarks. Run them before and after changing prompts, evidence extraction or the fixer.
 
