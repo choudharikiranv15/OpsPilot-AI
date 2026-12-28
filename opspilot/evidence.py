@@ -7,6 +7,7 @@ output, a source file, or git history.
 
 from __future__ import annotations
 
+import os
 import re
 from collections import OrderedDict
 from pathlib import Path
@@ -30,7 +31,7 @@ _ERROR_LINE = re.compile(
     r"\b(?:ERROR|FATAL|CRITICAL|SEVERE|PANIC)\b"
     r"|\b[A-Z]\w*(?:Error|Exception)\b"
     r"|Traceback \(most recent call last\)"
-    r"|\bpanic:"
+    r"|\bpanic:|--- FAIL: "
     r"|(?i:connection refused|timed out|out of memory|segmentation fault"
     r"|permission denied|no space left|failed)"
 )
@@ -239,7 +240,107 @@ _OUTPUT_KIND = {
 }
 
 
+# `go test` output:
+#   === RUN   TestSum                  (-v only)
+#       sum_test.go:12: got 5, want 4  (t.Error/t.Fatal message, indented)
+#   --- FAIL: TestSum (0.00s)          (subtests are indented further)
+#   FAIL	example.com/m	0.002s
+# With -v the messages come before "--- FAIL:", without -v after it.
+_GO_RUN = re.compile(r"^\s*=== (?:RUN|CONT|PAUSE)\s+(\S+)")
+_GO_FAIL = re.compile(r"^\s*--- FAIL: (\S+)")
+_GO_RESULT = re.compile(r"^\s*--- (?:PASS|SKIP): (\S+)")
+_GO_MESSAGE = re.compile(r"^\s+([\w./-]+\.go):(\d+): (.+)$")
+_GO_PACKAGE = re.compile(r"^FAIL\s+(\S+)\s+(?:[\d.]+s|\[)")
+MAX_GO_FILES = 5000
+_GO_SKIP_DIRS = {"vendor", "node_modules", "testdata"}
+
+
+def _go_test_facts(builder: FactBuilder, output: str, source: str, root: Path) -> bool:
+    """Facts for failing `go test` output; False when the output is not that."""
+    lines = output.splitlines()
+    failed: list[str] = []
+    messages: dict[str, list[tuple[str, str, str]]] = {}
+    current = ""
+    rest: list[str] = []
+    for line in lines:
+        if m := _GO_FAIL.match(line):
+            current = m.group(1)
+            if current not in failed:
+                failed.append(current)
+        elif m := _GO_RUN.match(line) or _GO_RESULT.match(line):
+            current = m.group(1)
+        elif (m := _GO_MESSAGE.match(line)) and current:
+            messages.setdefault(current, []).append(m.groups())
+        else:
+            rest.append(line)
+    if not failed:
+        return False
+
+    # A parent test fails because a subtest failed; report the subtests.
+    leaves = [t for t in failed if not any(o.startswith(t + "/") for o in failed)]
+    packages = list(
+        dict.fromkeys(m.group(1) for m in map(_GO_PACKAGE.match, lines) if m)
+    )
+    names = ", ".join(leaves[:8]) + (
+        f" and {len(leaves) - 8} more" if len(leaves) > 8 else ""
+    )
+    where = f" in {', '.join(packages[:3])}" if packages else ""
+    builder.add(
+        "test_failure",
+        f"{len(leaves)} Go test(s) failed{where}: {names}",
+        source=source,
+        count=len(leaves),
+    )
+
+    index: dict[str, list[str]] | None = None
+    added = 0
+    for test in leaves:
+        seen: set[tuple[str, str, str]] = set()
+        for file, line_no, text in messages.get(test, []):
+            if (file, line_no, text) in seen or added >= MAX_BUILD_FACTS - 1:
+                continue
+            seen.add((file, line_no, text))
+            rel = project_relative(file, root)
+            if rel is None:
+                if index is None:
+                    index = _go_file_index(root)
+                matches = index.get(Path(file).name, [])
+                rel = matches[0] if len(matches) == 1 else None
+            builder.add(
+                "test_failure",
+                f"{test} failed at {file}:{line_no}: {text}",
+                source=source,
+                location=f"{rel}:{line_no}" if rel else None,
+            )
+            added += 1
+    for line in _error_lines("\n".join(rest))[-3:]:
+        if not line.startswith("FAIL"):
+            builder.add("test_failure", line, source=source)
+    _frame_facts(builder, "\n".join(rest), source, root)
+    return True
+
+
+def _go_file_index(root: Path) -> dict[str, list[str]]:
+    """Project .go files by base name (go test messages give only the name)."""
+    index: dict[str, list[str]] = {}
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            d for d in dirnames if not d.startswith(".") and d not in _GO_SKIP_DIRS
+        )
+        for name in filenames:
+            if name.endswith(".go"):
+                rel = (Path(dirpath) / name).relative_to(root).as_posix()
+                index.setdefault(name, []).append(rel)
+                seen += 1
+                if seen >= MAX_GO_FILES:
+                    return index
+    return index
+
+
 def _build_facts(builder: FactBuilder, output: str, source: str, root: Path) -> None:
+    if _go_test_facts(builder, output, source, root):
+        return
     diagnostics = _diagnostics(output)
     kind = _OUTPUT_KIND[classify_output(output, has_diagnostics=bool(diagnostics))]
     if diagnostics:

@@ -52,6 +52,14 @@ def parse_build_errors(build_output: str) -> dict:
         )
         error_types.add("python")
 
+    # Failing `go test` tests: --- FAIL: TestName (0.00s)
+    go_matches = re.findall(r"^\s*--- FAIL: (\S+)", build_output, re.M)
+    if go_matches:
+        errors.extend(
+            [{"type": "go_test", "message": f"{m} failed"} for m in go_matches[:10]]
+        )
+        error_types.add("go_test")
+
     # npm/Node errors
     npm_pattern = r"npm (?:ERR!|error)\s+(.+?)(?:\n|$)"
     npm_matches = re.findall(npm_pattern, build_output, re.IGNORECASE)
@@ -92,7 +100,7 @@ _TEST_MARKERS = re.compile(
     r"|^FAILED \((?:failures|errors)=\d+"  # unittest
     r"|^Tests?:\s.*\b\d+ failed|^Test Suites:\s.*\b\d+ failed"  # jest/vitest
     r"|^\s*\d+ failing\b"  # mocha
-    r"|^--- FAIL: |^FAIL\s+\S+"  # go test
+    r"|^--- FAIL: |^FAIL\s+\S+\s+[\d.]+s$"  # go test (not "[build failed]")
     r"|test result: FAILED"  # cargo test
     r"|Tests run: \d+, Failures: \d+, Errors: \d+.*(?:Failures: [1-9]|Errors: [1-9])",
     re.M,

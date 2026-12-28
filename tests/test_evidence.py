@@ -264,6 +264,97 @@ def test_output_errors_are_labelled_by_what_failed(tmp_path, output, kind):
     assert errors and {f.kind for f in errors} == {kind}
 
 
+GO_TEST_PLAIN = (
+    "--- FAIL: TestSum (0.00s)\n"
+    "    sum_test.go:12: Sum(2, 2) = 5; want 4\n"
+    "--- FAIL: TestParse (0.00s)\n"
+    "    --- FAIL: TestParse/empty (0.00s)\n"
+    '        parse_test.go:30: Parse("") returned nil error\n'
+    "FAIL\n"
+    "FAIL\texample.com/calc\t0.002s\n"
+)
+GO_TEST_VERBOSE = (
+    "=== RUN   TestOK\n"
+    "    ok_test.go:5: just a log line\n"
+    "--- PASS: TestOK (0.00s)\n"
+    "=== RUN   TestSum\n"
+    "    sum_test.go:12: Sum(2, 2) = 5; want 4\n"
+    "--- FAIL: TestSum (0.00s)\n"
+    "FAIL\n"
+    "exit status 1\n"
+    "FAIL\texample.com/calc\t0.002s\n"
+)
+
+
+def test_go_test_failures_become_facts_with_locations(tmp_path):
+    (tmp_path / "calc").mkdir()
+    (tmp_path / "calc" / "sum_test.go").write_text("package calc\n" * 20, "utf-8")
+    facts = facts_for(tmp_path, build_output=GO_TEST_PLAIN)
+    assert {f.kind for f in facts} == {"test_failure"}
+    summary, sum_fact, parse_fact = facts
+    assert summary.text == (
+        "2 Go test(s) failed in example.com/calc: TestSum, TestParse/empty"
+    )
+    assert sum_fact.text == "TestSum failed at sum_test.go:12: Sum(2, 2) = 5; want 4"
+    assert sum_fact.location == "calc/sum_test.go:12"  # found by file name
+    assert parse_fact.text.startswith("TestParse/empty failed at parse_test.go:30")
+    assert parse_fact.location is None  # no such file in the project
+
+
+def test_go_test_verbose_output_reports_only_failing_tests(tmp_path):
+    facts = facts_for(tmp_path, build_output=GO_TEST_VERBOSE)
+    texts = [f.text for f in facts]
+    assert texts == [
+        "1 Go test(s) failed in example.com/calc: TestSum",
+        "TestSum failed at sum_test.go:12: Sum(2, 2) = 5; want 4",
+    ]
+
+
+def test_go_test_panic_keeps_panic_line_and_frames(tmp_path):
+    (tmp_path / "calc").mkdir()
+    (tmp_path / "calc" / "sum_test.go").write_text("package calc\n" * 20, "utf-8")
+    output = (
+        "--- FAIL: TestSum (0.00s)\n"
+        "panic: runtime error: index out of range [5] with length 3 [recovered]\n"
+        "\n"
+        "goroutine 7 [running]:\n"
+        "example.com/calc.TestSum(0xc000007860)\n"
+        "\t/home/ci/work/calc/sum_test.go:12 +0x1d\n"
+        "FAIL\texample.com/calc\t0.004s\n"
+    )
+    facts = facts_for(tmp_path, build_output=output)
+    kinds = [f.kind for f in facts]
+    assert kinds[:2] == ["test_failure", "test_failure"]
+    assert facts[1].text.startswith("panic: runtime error: index out of range")
+    frames = [f for f in facts if f.kind == "stack_frame"]
+    assert frames and frames[0].location == "calc/sum_test.go:12"
+
+
+def test_go_test_compile_errors_stay_build_errors(tmp_path):
+    output = (
+        "# example.com/calc [example.com/calc.test]\n"
+        "./sum_test.go:5:2: undefined: Sum\n"
+        "FAIL\texample.com/calc [build failed]\n"
+    )
+    facts = facts_for(tmp_path, build_output=output)
+    assert facts[0].kind == "build_error"
+    assert "undefined: Sum" in facts[0].text
+
+
+def test_go_test_output_gets_a_severity():
+    from opspilot.tools import collect_evidence
+
+    evidence = collect_evidence({"build_errors": GO_TEST_PLAIN})
+    assert (evidence["severity"], evidence["severity_reason"]) == ("P2", "tests failed")
+
+
+def test_go_fail_lines_in_logs_are_errors(tmp_path):
+    texts = [
+        f.text for f in facts_for(tmp_path, logs=GO_TEST_PLAIN) if f.kind == "log_error"
+    ]
+    assert "--- FAIL: TestSum (0.00s)" in texts
+
+
 # --- fixer: find/replace edits turned into real diffs ---------------------------
 
 
